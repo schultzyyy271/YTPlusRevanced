@@ -689,7 +689,9 @@ static void updateSkipSegments(YTInlinePlayerBarContainerView *self) {
 //thanks @iCraze >>
 %new(@@:)
 - (id)playerBar {
-    return [self respondsToSelector:@selector(modularPlayerBar)] && self.modularPlayerBar ? [self modularPlayerBar] : [self segmentablePlayerBar];
+    if ([self respondsToSelector:@selector(modularPlayerBar)] && self.modularPlayerBar) return [self modularPlayerBar];
+    // segmentablePlayerBar is gone in 21.41.5 (modular bar only); _modularPlayerBar can still be nil early on
+    return [self respondsToSelector:@selector(segmentablePlayerBar)] ? [self segmentablePlayerBar] : nil;
 }
 %end
 

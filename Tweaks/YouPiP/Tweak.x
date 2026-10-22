@@ -54,9 +54,17 @@ BOOL isPictureInPictureActive(MLPIPController *pip) {
 static NSString *PiPIconPath;
 static NSString *TabBarPiPIconPath;
 
+static BOOL playableInPiPByUserSettings(YTBackgroundabilityPolicy *policy) {
+    if ([policy respondsToSelector:@selector(isPlayableInPictureInPictureByUserSettings)])
+        return [policy isPlayableInPictureInPictureByUserSettings];
+    if ([policy respondsToSelector:@selector(playableInPiPByUserSettings)])
+        return policy.playableInPiPByUserSettings;
+    return YES;
+}
+
 static void activatePiPBase(YTPlayerPIPController *controller) {
     YTBackgroundabilityPolicy *backgroundabilityPolicy = [controller valueForKey:@"_backgroundabilityPolicy"];
-    if (!backgroundabilityPolicy.playableInPiPByUserSettings) return;
+    if (!playableInPiPByUserSettings(backgroundabilityPolicy)) return;
     MLPIPController *pip = [controller valueForKey:@"_pipController"];
     if ([controller respondsToSelector:@selector(maybeEnablePictureInPicture)])
         [controller maybeEnablePictureInPicture];
@@ -271,10 +279,9 @@ static UIImage *pipImage() {
 
 #pragma mark - PiP Support
 
-%hook MLPIPController
-
-- (void)activatePiPController {
-    %orig;
+// Shared by MLPIPController (≤21.24.3) and MLPIPControllerImpl (21.41.5 rename); both keep the
+// _pictureInPictureController / _HAMPlayerView ivars.
+static void afterActivatePiPController(MLPIPController *self) {
     BOOL blockPiP = !UseAllPiPMethod() && (UsePiPButton() || UseTabBarPiPButton());
     AVPictureInPictureController *avpip = [self valueForKey:@"_pictureInPictureController"];
     if (blockPiP && [avpip respondsToSelector:@selector(canStartPictureInPictureAutomaticallyFromInline)])
@@ -285,10 +292,18 @@ static UIImage *pipImage() {
         avpip.canStartAutomaticallyWhenEnteringBackground = !blockPiP;
 #pragma clang diagnostic pop
     if (IS_IOS_OR_NEWER(iOS_15_0) || LegacyPiP()) return;
+    if (![self respondsToSelector:@selector(renderSizeForView:)]) return;
     MLHAMSBDLSampleBufferRenderingView *view = [self valueForKey:@"_HAMPlayerView"];
     CGSize size = [self renderSizeForView:view];
     [avpip sampleBufferDisplayLayerRenderSizeDidChangeToSize:size];
     [avpip sampleBufferDisplayLayerDidAppear];
+}
+
+%hook MLPIPController
+
+- (void)activatePiPController {
+    %orig;
+    afterActivatePiPController(self);
 }
 
 %new(B@:@)
@@ -297,6 +312,20 @@ static UIImage *pipImage() {
 }
 
 // pictureInPictureControllerStartPlayback: (with arg) removed in 21.16.2
+
+%end
+
+%hook MLPIPControllerImpl
+
+- (void)activatePiPController {
+    %orig;
+    afterActivatePiPController((MLPIPController *)self);
+}
+
+%new(B@:@)
+- (BOOL)pictureInPictureControllerPlaybackPaused:(AVPictureInPictureController *)pictureInPictureController {
+    return [(MLPIPController *)self pictureInPictureControllerIsPlaybackPaused:pictureInPictureController];
+}
 
 %end
 
@@ -329,6 +358,21 @@ static UIImage *pipImage() {
 }
 
 // hasPictureInPicture removed in 21.16.2
+%end
+
+// 21.41.5: -[YTPlayerPIPController isEligibleForPictureInPicture] and
+// -[MLDefaultPlayerViewFactory AVPlayerViewForPlayerConfig:] gate PiP on this server flag;
+// enablePipForNonPremiumUsers gates the PiP row in YouTube's own settings.
+%hook YTIIosMediaHotConfig
+
+- (BOOL)enablePictureInPicture {
+    return YES;
+}
+
+- (BOOL)enablePipForNonPremiumUsers {
+    return YES;
+}
+
 %end
 
 %hook YTHotConfig

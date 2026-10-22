@@ -708,6 +708,12 @@ static void hideSummaryViewsInView(UIView *view) {
     }
     return %orig;
 }
+// 21.41.5: the three flags above are no longer read; this is the remaining local-network
+// permission fix YouTube checks (-[MDXFeatureFlags isLocalNetworkPermissionPageDelayFixEnabled],
+// used by -[MDXLocalNetworkPermissionsImpl verifyAccessWithCompletion:]).
+- (BOOL)cxClientEnableIosLocalNetworkPermissionPageDelayFix {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"fixCasting_enabled"] ? YES : %orig;
+}
 %end
 
 %hook YTHotConfig

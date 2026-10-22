@@ -114,13 +114,13 @@ Most overlaps are **intentional chaining** (every tweak adding its own settings 
 buttons stacking) — that's by design and works. Only investigate ones where two tweaks would *fight*
 over the same return value.
 
-### Verified-clean status (21.24.3)
-Audited all 23 cross-file overlapping `(class, method)` hooks: **every cross-tweak overlap calls
+### Verified-clean status (21.41.5)
+Audited all 24 cross-file overlapping `(class, method)` hooks: **every cross-tweak overlap calls
 `%orig` and passes through in its default path → they chain cleanly.** The only hook that never calls
-`%orig` is YouPiP's own `-[MLPIPController activatePiPController]`, hooked in two **mutually-exclusive
-`%group`s** (Legacy vs Modern, only one `%init`'d at runtime) — intentional, not a conflict. Chain
-order is deterministic via the `_FILES` order in the Makefile (YTVideoOverlay is listed before
-YouPiP/YouQuality on purpose). **No fixes were needed.**
+`%orig` is YouPiP's own `activatePiPController` on `MLPIPController` and its 21.41.5 rename
+`MLPIPControllerImpl`, hooked by the **Legacy `%group`** (only `%init`'d in compatibility mode) and
+chained over by Tweak.x's ungrouped hook — intentional, not a conflict. Chain order is deterministic
+via the `_FILES` order in the Makefile (YTVideoOverlay is listed before YouPiP/YouQuality on purpose).
 
 Re-run after adding/changing hooks — flags any overlapping hook that *never* calls `%orig` (the real
 short-circuit risk):

@@ -4,13 +4,29 @@
 #import <HBLog.h>
 #import <substrate.h>
 #import <sys/sysctl.h>
-#ifdef SIDELOAD
-#import <libundirect/libundirect_dynamic.h>
-#else
-// libundirect.h replaced by libundirect_dynamic.h (SIDELOAD=1)
-#endif
+#import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
+#import <string.h>
+#import <objc/runtime.h>
 #import <version.h>
 #import "Header.h"
+
+// Locate a byte pattern in the __TEXT,__text section of the loaded image whose path ends with
+// imageSuffix. Replaces libundirect_find (libundirect_dynamic.h returns NULL whenever
+// /usr/lib/libundirect.dylib is absent, e.g. every sideloaded install).
+static void *findInImageText(const char *imageSuffix, const uint8_t *pattern, size_t length) {
+    size_t suffixLength = strlen(imageSuffix);
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *name = _dyld_get_image_name(i);
+        size_t nameLength = name ? strlen(name) : 0;
+        if (nameLength < suffixLength || strcmp(name + nameLength - suffixLength, imageSuffix) != 0)
+            continue;
+        unsigned long size = 0;
+        uint8_t *text = getsectiondata((const struct mach_header_64 *)_dyld_get_image_header(i), "__TEXT", "__text", &size);
+        return text ? memmem(text, size, pattern, length) : NULL;
+    }
+    return NULL;
+}
 
 typedef struct {
     const unsigned int *data;
@@ -220,8 +236,19 @@ BOOL overrideSupportsCodec = NO;
 
 %group Codec
 
-BOOL (*SupportsCodec)(CMVideoCodecType codec) = NULL;
-%hookf(BOOL, SupportsCodec, CMVideoCodecType codec) {
+// YouTube shipped a software VP9 decoder (HAMVPXVideoDecoder / libvpx) up to ~21.24.3. 21.41.5
+// removed it: the decoder factories only fall back to software for AV1 (HAMDav1dVideoDecoder) and
+// fail VP9 with "unsupported_video_codec" (HAM error 2103). Forcing NO for VP9 without libvpx would
+// break every VP9 stream, and claiming YES would advertise VP9 the device cannot decode, so VP9
+// gets the real hardware answer in that case.
+static BOOL hasSoftwareVP9 = NO;
+
+// 21.41.5 added a second BOOL parameter (captured for the one-time capability probe); older builds
+// take one argument and ignore the extra register.
+BOOL (*SupportsCodec)(CMVideoCodecType codec, BOOL arg2) = NULL;
+%hookf(BOOL, SupportsCodec, CMVideoCodecType codec, BOOL arg2) {
+    if (codec == kCMVideoCodecType_VP9 && !hasSoftwareVP9)
+        return %orig;
     if (overrideSupportsCodec && (codec == kCMVideoCodecType_VP9 || codec == kCMVideoCodecType_AV1)) {
         HBLogDebug(@"YTUHD - SupportsCodec called for codec: %d, returning NO", codec);
         return NO;
@@ -288,17 +315,19 @@ BOOL (*SupportsCodec)(CMVideoCodecType codec) = NULL;
     };
     NSString *bundlePath = [NSString stringWithFormat:@"%@/Frameworks/Module_Framework.framework", NSBundle.mainBundle.bundlePath];
     NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
-    NSString *binary;
+    const char *binary;
     if (bundle) {
         [bundle load];
-        binary = @"Module_Framework";
+        binary = "/Module_Framework";
     } else
-        binary = @"YouTube";
-    SupportsCodec = (BOOL (*)(CMVideoCodecType))libundirect_find(binary, pattern1, sizeof(pattern1), 0x28);
+        binary = "/YouTube";
+    // Both patterns begin at the function entry, so the match address is the function itself.
+    SupportsCodec = (BOOL (*)(CMVideoCodecType, BOOL))findInImageText(binary, pattern1, sizeof(pattern1));
     if (SupportsCodec == NULL)
-        SupportsCodec = (BOOL (*)(CMVideoCodecType))libundirect_find(binary, pattern2, sizeof(pattern2), 0xf4);
+        SupportsCodec = (BOOL (*)(CMVideoCodecType, BOOL))findInImageText(binary, pattern2, sizeof(pattern2));
     HBLogDebug(@"YTUHD: SupportsCodec: %d", SupportsCodec != NULL);
     if (SupportsCodec) {
+        hasSoftwareVP9 = objc_getClass("HAMVPXVideoDecoder") != nil;
         %init(Codec);
     }
     if (!IS_IOS_OR_NEWER(iOS_15_0)) {

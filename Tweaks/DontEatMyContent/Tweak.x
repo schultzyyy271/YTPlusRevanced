@@ -128,7 +128,21 @@ static void DEMC_centerRenderingView();
 
 #pragma mark - Engagement panels
 
-// YTMainAppEngagementPanelViewController removed in 21.16.2
+// YTMainAppEngagementPanelViewController removed in 21.16.2; 21.41.5 equivalent:
+%hook YTEngagementPanelViewControllerImpl
+// Engagement panel (comments, description, etc.) about to show up
+- (void)viewWillAppear:(BOOL)animated {
+    BOOL peeking = [self respondsToSelector:@selector(isPeekingSupported)]
+        && ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(isPeekingSupported));
+    if (!peeking) { // Only Shorts panels support peeking
+        isEngagementPanelVisible = YES;
+        if ([self respondsToSelector:@selector(isWatchLandscapeEngagementPanel)]
+            && ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(isWatchLandscapeEngagementPanel)))
+            DEMC_deactivateConstraints();
+    }
+    %orig;
+}
+%end
 
 %hook YTEngagementPanelContainerViewController
 // Engagement panel about to dismiss
@@ -171,6 +185,10 @@ static void DEMC_centerRenderingView();
 
 static void DEMC_activateConstraints() {
     if (!IS_ENABLED(kTweak)) return;
+    // Activating constraints whose views no longer share an ancestor throws. 21.41.5 no longer
+    // calls -removeEngagementPanel (the old "panel torn down" signal), so check the hierarchy directly.
+    UIView *container = centerXConstraint.secondItem;
+    if (!renderingView || ![container isKindOfClass:[UIView class]] || ![renderingView isDescendantOfView:container]) return;
     if (videoAspectRatio < THRESHOLD && !IS_ENABLED(kEnableForAllVideos)) {
         DEMC_deactivateConstraints();
         return;

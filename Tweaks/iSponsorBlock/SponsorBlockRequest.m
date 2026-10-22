@@ -1,5 +1,6 @@
 #import "Headers/SponsorBlockRequest.h"
 #import "Headers/Localization.h"
+#import <objc/message.h>
 
 @implementation SponsorBlockRequest
 + (void)getSponsorTimes:(NSString *)videoID completionTarget:(id)target completionSelector:(SEL)sel apiInstance:(NSString *)apiInstance {
@@ -13,10 +14,19 @@
     request.HTTPMethod = @"GET";
     NSURLSessionDataTask *dataTask = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         if (data != nil && error == nil) {
-            NSArray *jsonData = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+            // Untrusted JSON: anything but an array of {segment:[start,end], category, UUID} is skipped
+            id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            NSArray *jsonData = [json isKindOfClass:[NSArray class]] ? json : nil;
             NSMutableArray *segments = [NSMutableArray array];
             for (NSDictionary *dict in jsonData) {
-                SponsorSegment *segment = [[SponsorSegment alloc] initWithStartTime:[[dict objectForKey:@"segment"][0] floatValue] endTime:[[dict objectForKey:@"segment"][1] floatValue] category:(NSString *)[dict objectForKey:@"category"] UUID:(NSString *)[dict objectForKey:@"UUID"]];
+                if (![dict isKindOfClass:[NSDictionary class]]) continue;
+                NSArray *range = dict[@"segment"];
+                NSString *category = dict[@"category"];
+                NSString *UUID = dict[@"UUID"];
+                if (![range isKindOfClass:[NSArray class]] || range.count < 2
+                    || ![range[0] respondsToSelector:@selector(floatValue)] || ![range[1] respondsToSelector:@selector(floatValue)]
+                    || ![category isKindOfClass:[NSString class]]) continue;
+                SponsorSegment *segment = [[SponsorSegment alloc] initWithStartTime:[range[0] floatValue] endTime:[range[1] floatValue] category:category UUID:[UUID isKindOfClass:[NSString class]] ? UUID : nil];
                 [segments addObject:segment];
             }
             skipSegments = [segments sortedArrayUsingComparator:^NSComparisonResult(SponsorSegment *a, SponsorSegment *b) {
@@ -43,29 +53,37 @@
                     [skipSegments removeObject:segment];
                     [seekBarSegments removeObject:segment];
                 }
-                
+
             }
-            [target performSelectorOnMainThread:sel withObject:skipSegments waitUntilDone:NO];
-            
-            if ([target isKindOfClass:objc_getClass("YTPlayerViewController")]) {
-                YTPlayerViewController *playerViewController = (YTPlayerViewController *)target;
-                YTPlayerView *playerView = (YTPlayerView *)playerViewController.view;
-                YTMainAppVideoPlayerOverlayView *overlayView = (YTMainAppVideoPlayerOverlayView *)playerView.overlayView;
-                if ([overlayView isKindOfClass:objc_getClass("YTMainAppVideoPlayerOverlayView")]) {
-                    id playerBar = overlayView.playerBar.playerBar;
-                    if (playerBar) {
-                        if ([playerBar isKindOfClass:objc_getClass("YTModularPlayerBarController")]) {
-                            YTModularPlayerBarView *view = ((YTModularPlayerBarController *)playerBar).view;
-                            [view performSelectorOnMainThread:@selector(setSkipSegments:) withObject:seekBarSegments waitUntilDone:NO];
-                        } else {
-                            [playerBar performSelectorOnMainThread:@selector(setSkipSegments:) withObject:seekBarSegments waitUntilDone:NO];
+            // Views are main-thread only, and the player is reused across videos: drop a reply that
+            // arrives after the player has moved on, or it would skip/mark the wrong video.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([target respondsToSelector:@selector(currentVideoID)]) {
+                    NSString *current = ((NSString *(*)(id, SEL))objc_msgSend)(target, @selector(currentVideoID));
+                    if (![current isEqualToString:videoID]) return;
+                }
+                ((void (*)(id, SEL, id))objc_msgSend)(target, sel, skipSegments);
+
+                if ([target isKindOfClass:objc_getClass("YTPlayerViewController")]) {
+                    YTPlayerViewController *playerViewController = (YTPlayerViewController *)target;
+                    YTPlayerView *playerView = (YTPlayerView *)playerViewController.view;
+                    YTMainAppVideoPlayerOverlayView *overlayView = (YTMainAppVideoPlayerOverlayView *)playerView.overlayView;
+                    if ([overlayView isKindOfClass:objc_getClass("YTMainAppVideoPlayerOverlayView")]) {
+                        id playerBar = overlayView.playerBar.playerBar;
+                        if (playerBar) {
+                            if ([playerBar isKindOfClass:objc_getClass("YTModularPlayerBarController")]) {
+                                YTModularPlayerBarView *view = ((YTModularPlayerBarController *)playerBar).view;
+                                [view performSelector:@selector(setSkipSegments:) withObject:seekBarSegments];
+                            } else {
+                                [playerBar performSelector:@selector(setSkipSegments:) withObject:seekBarSegments];
+                            }
+                        }
+                        else {
+                            [overlayView.playerBar.playerBar performSelector:@selector(setSkipSegments:) withObject:seekBarSegments];
                         }
                     }
-                    else {
-                        [overlayView.playerBar.playerBar performSelectorOnMainThread:@selector(setSkipSegments:) withObject:seekBarSegments waitUntilDone:NO];
-                    }
                 }
-            }
+            });
         }
     }];
     [dataTask resume];

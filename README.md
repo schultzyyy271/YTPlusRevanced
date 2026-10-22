@@ -5,8 +5,8 @@ A flexible enhancer for YouTube on iOS, featuring over a hundred customizable op
 
 | | |
 |---|---|
-| **Latest confirmed** | 21.24.3 |
-| **Date tested** | June 17, 2026 |
+| **Latest confirmed** | 21.41.5 (hooks audited against the binary; device test pending) |
+| **Date ported** | October 22, 2026 |
 | **YouTube Plus Revanced version** | beta6 |
 
 ---
@@ -45,6 +45,29 @@ A flexible enhancer for YouTube on iOS, featuring over a hundred customizable op
 
 ---
 
+## YouTube 21.41.5 port
+
+Every hook was re-audited against the 21.41.5 binary (IDA). What changed and how it was fixed:
+
+| Feature | 21.41.5 change | Fix |
+|---|---|---|
+| Download manager | `YTGetDownloadActionCommandHandler` → `…Impl` | Hooks both names |
+| YouPiP | `MLPIPController` → `MLPIPControllerImpl` | Hooks both names (normal + Legacy mode) |
+| `noAds` (context decorator) | `YTAdsInnerTubeContextDecorator` → `…Impl` + `YTAccountScopedAdsInnerTubeContextDecorator` | Hooks all three |
+| `noAds` (Shorts level 7) | `-[YTReelDataSource makeContentModelForEntry:]` → `+[YTReelContentModel makeContentModelForEntry:]` | Hooks the class method; `videoType` read as `int` |
+| `shortsOnlyMode` | `showPivotBar` moved to `YTAppViewControllerImpl` | Hooks both |
+| `redProgressBar` | buffered colour moved to `YTPlayerBarSegmentView` | Hooks both |
+| Native share | GPB extension accessors became stripped C functions; `GPBUnknownFieldSet` replaced by `GPBUnknownFields` | Looks extensions up by field number via `-[GPBMessage messageForFieldNumber:messageClass:]`; parses with either protobuf API |
+| YTUHD | libvpx (software VP9) removed — VP9 with `SupportsCodec`=NO now fails with HAM error 2103; `SupportsCodec` gained a 2nd argument | VP9 gets the real hardware answer when no software decoder exists (AV1 still forced to dav1d); pattern lookup no longer needs `libundirect.dylib` |
+| Shorts header (`hideShortsChannelName`, `Description`, `AudioTrack`, `Source`, `Thanks`, `PromoCards`) | `YTReelWatchHeaderView` setters removed; the header is one ELM element rendered in C++ | Items are removed from the overlay's ELM element (protobuf wire level) before it renders |
+| Shorts action bar (`hideShortsLike`, `Dislike`, `Comments`, `Share`, `Remix`) | Same ELM element; buttons carry stable `id.reel_*_button` IDs | Removed at the protobuf level — locale-independent, no longer ⚠️. `hideShortsShare` had no implementation before |
+| Sideloading | `OGLPhenotypeFlagServiceImpl` removed | Also spoofs `-[SSOBundleIdServiceImpl bundleId]` |
+| iSponsorBlock | `segmentablePlayerBar` removed | Fallback guarded (`modularPlayerBar` is used) |
+
+Still unbound on 21.41.5 by design: the older-version fallbacks listed in the audit (old `MLPlayerPoolImpl`/decoder-factory signatures, `YTLikeService`, `YTReelWatchHeaderView`, `YTVideoZoomOverlayView`, …) — each has a current-version sibling that binds. `hideShortsAvatars` stays ⚠️: the Shorts action bar no longer has an avatar button.
+
+**Shorts field numbers** used by the pruner are documented next to it in `YTPlus.x` and were checked against live `reel_item_watch` responses (`?alt=proto`) for 48 Shorts.
+
 ## Toggle Status (YouTube 21.24.3)
 
 The toggles below broke on 21.16.2 when YouTube removed the methods they hooked. They were re-fixed for 21.24.3 by re-deriving the new hook points from the binary (IDA). Status:
@@ -55,19 +78,21 @@ The toggles below broke on 21.16.2 when YouTube removed the methods they hooked.
 | `hideSortComments` | Hide comment sort chips | ✅ Hides `YTCommentsHeaderView.sortMenuButton` (config gone) |
 | `stockVolumeHUD` | Use stock iOS volume HUD | ✅ Forces `YTWatchLayerViewController.volumeBarViewCanDisplayVolumeBar:` → NO, suppressing YT's custom bar |
 | `disableRTL` | Disable right-to-left text | 🟡 Partial — hooks `YTFormattedStringLabel.forceRTLTextAlignment` (covers YT formatted labels only; `NSParagraphStyle` methods stay removed) |
-| `hideShortsLike` | Hide like button on shorts | 🟠 Best-effort — see note below |
-| `hideShortsDislike` | Hide dislike on shorts | 🟠 Best-effort |
-| `hideShortsComments` | Hide comments on shorts | 🟠 Best-effort |
-| `hideShortsRemix` | Hide remix on shorts | 🟠 Best-effort |
-| `hideShortsAvatars` | Hide avatars on shorts | 🟠 Best-effort |
-
-**Shorts buttons (🟠):** The Shorts action bar is now a Swift component (`YTReelBottomActionBarView`) with no per-button ObjC selectors. The fix walks the view tree in `layoutSubviews` and hides buttons by `accessibilityLabel`. The match substrings are best-effort guesses and are locale-dependent — capture the real labels with a diagnostic build (see below). These remain marked `⚠️` in Settings until verified.
+| `hideShortsLike` / `Dislike` / `Comments` / `Remix` | Hide Shorts action-bar buttons | ✅ on 21.41.5 (protobuf-level, see above); the 21.24.3 `accessibilityLabel` walker remains as a fallback |
+| `hideShortsAvatars` | Hide avatars on shorts | ⚠️ Disabled — the Shorts action bar no longer has an avatar button |
 
 ---
 
 ## Build Instructions
 
 Requires macOS with [Theos](https://theos.dev) installed.
+
+Theos currently ships Logos `777925d`, which drops everything after `%orig` on a line and breaks this
+project's one-line hooks. Pin the previous Logos once (CI does the same):
+
+```bash
+git -C "$THEOS/vendor/logos" checkout a62370066a97e36d59b200a9fa10c5091f5e8972
+```
 
 ```bash
 THEOS_PACKAGE_SCHEME=rootless make clean package DEBUG=0 FINALPACKAGE=1
@@ -81,7 +106,7 @@ python3 VERIFY_FIX.py .theos/obj/YouTubePlusRevanced.dylib
 
 ## Sideloading
 
-Use [Sideloadly](https://sideloadly.io) to inject the dylibs and bundles into a decrypted YouTube 21.24.3 IPA. The `.deb` contains:
+Use [Sideloadly](https://sideloadly.io) to inject the dylibs and bundles into a decrypted YouTube 21.41.5 IPA. The `.deb` contains:
 
 * `YouTubePlusRevanced.dylib` + `.plist` — main tweak
 * `YouTubePlusRevanced.bundle` — localization and assets
@@ -112,7 +137,7 @@ The diagnostics include:
   a `bound / unbound / missing-class` summary. ⚠️ Intentional version-fallback hooks (old
   `MLPlayerPoolImpl` signatures, `YTLikeService`, the pre-21.24.3 init variants, etc.) appear
   `UNBOUND` *by design* — what matters is that each feature's **current-signature** hook binds.
-* **Fire logs** for the behaviorally-uncertain hooks (noFreeZoom, hideSortComments, stockVolumeHUD,
+* **Fire logs** for the behaviorally-uncertain hooks (hideSortComments, stockVolumeHUD,
   disableRTL, RYD Shorts, YouPiP autonav) with their key values.
 * **Shorts action-bar dump**: every button's class / `accessibilityLabel` / `accessibilityIdentifier`,
   so the Shorts-hide match strings can be set to the real values.

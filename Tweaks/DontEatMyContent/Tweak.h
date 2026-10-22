@@ -13,6 +13,10 @@
 #import <YTHeaders/GOOHUDManagerInternal.h>
 #import <YTHeaders/YTUIUtils.h>
 
+// 21.41.5 replacement for YTMainAppEngagementPanelViewController
+@interface YTEngagementPanelViewControllerImpl : UIViewController
+@end
+
 // Keys
 #define kTweak @"DEMC_enabled"
 #define kColorViews @"DEMC_colorViewsEnabled"

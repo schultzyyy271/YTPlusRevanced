@@ -19,12 +19,20 @@
 @interface GPBUnknownField : NSObject
 @end
 
+// protobuf ≥ 4.28 replacement for GPBUnknownFieldSet (YouTube 21.41.5)
+@interface GPBUnknownFields : NSObject
+- (instancetype)initFromMessage:(GPBMessage *)message;
+- (NSArray<GPBUnknownField *> *)fields:(int32_t)fieldNumber;
+@end
+
 @interface GPBMessage (YTPlus)
 + (instancetype)deserializeFromString:(NSString *)string;
 + (instancetype)parseFromData:(NSData *)data error:(NSError **)error;
 @property (nonatomic, strong, readonly) GPBUnknownFieldSet *unknownFields;
 - (BOOL)hasExtension:(id)extension;
 - (id)getExtension:(id)extension;
+// YouTube category: resolves a field number from declared fields, unknown fields or set extensions
+- (id)messageForFieldNumber:(NSUInteger)fieldNumber messageClass:(Class)messageClass;
 @end
 
 @interface GPBUnknownFieldSet (YTPlus)
@@ -33,7 +41,9 @@
 @end
 
 @interface GPBUnknownField (YTPlus)
-@property (nonatomic, readonly) NSArray *lengthDelimitedList;
+@property (nonatomic, readonly) NSArray *lengthDelimitedList;   // GPBUnknownFieldSet era
+@property (nonatomic, readonly) uint8_t type;                    // GPBUnknownFields era
+@property (nonatomic, readonly) NSData *lengthDelimited;         // GPBUnknownFields era
 @end
 
 @interface YTICommand : GPBMessage
@@ -64,12 +74,45 @@ typedef NS_ENUM(NSInteger, ShareEntityType) {
     ShareEntityFieldClip     = 8
 };
 
-static inline NSString *extractIdWithFormat(GPBUnknownFieldSet *fields, NSInteger fieldNumber, NSString *format) {
+// Extension field numbers, read from the GPBExtensionDescription structs in YouTube 21.41.5.
+// From that version the descriptor accessors are stripped C functions instead of ObjC class
+// methods (+[YTIInnertubeCommandExtensionRoot innertubeCommand], +[YTIUpdateShareSheetCommand
+// updateShareSheetCommand]), so the messages are looked up by field number instead.
+static const NSUInteger kInnertubeCommandExtensionField = 169495254;        // ELMPBCommand -> YTICommand
+static const NSUInteger kUpdateShareSheetCommandExtensionField = 387863284; // YTICommand -> YTIUpdateShareSheetCommand
+static const uint8_t kGPBUnknownFieldTypeLengthDelimited = 3;
+
+static id extensionMessage(GPBMessage *message, id (^legacyDescriptor)(void), NSUInteger fieldNumber, Class messageClass) {
+    id descriptor = legacyDescriptor();
+    if (descriptor)
+        return [message hasExtension:descriptor] ? [message getExtension:descriptor] : nil;
+    if ([message respondsToSelector:@selector(messageForFieldNumber:messageClass:)])
+        return [message messageForFieldNumber:fieldNumber messageClass:messageClass];
+    return nil;
+}
+
+// The single length-delimited payload of an unknown field, or nil if absent or repeated.
+static NSData *singleLengthDelimited(GPBMessage *message, NSInteger fieldNumber) {
+    Class unknownFieldsClass = %c(GPBUnknownFields);
+    if (unknownFieldsClass) {
+        GPBUnknownFields *fields = [[unknownFieldsClass alloc] initFromMessage:message];
+        NSArray<GPBUnknownField *> *matches = [fields fields:(int32_t)fieldNumber];
+        if (matches.count != 1 || matches.firstObject.type != kGPBUnknownFieldTypeLengthDelimited) return nil;
+        return matches.firstObject.lengthDelimited;
+    }
+    if (![message respondsToSelector:@selector(unknownFields)]) return nil;
+    GPBUnknownFieldSet *fields = message.unknownFields;
     if (![fields hasField:fieldNumber]) return nil;
-    GPBUnknownField *idField = [fields getField:fieldNumber];
-    if ([idField.lengthDelimitedList count] != 1) return nil;
-    NSString *entityId = [[NSString alloc] initWithData:[idField.lengthDelimitedList firstObject] encoding:NSUTF8StringEncoding];
-    return [NSString stringWithFormat:format, entityId];
+    GPBUnknownField *field = [fields getField:fieldNumber];
+    if ([field.lengthDelimitedList count] != 1) return nil;
+    return [field.lengthDelimitedList firstObject];
+}
+
+static inline NSString *extractIdWithFormat(GPBMessage *message, NSInteger fieldNumber, NSString *format) {
+    NSData *data = singleLengthDelimited(message, fieldNumber);
+    if (!data) return nil;
+    NSString *entityId = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return entityId.length ? [NSString stringWithFormat:format, entityId] : nil;
 }
 
 %hook ELMPBShowActionSheetCommand
@@ -77,35 +120,36 @@ static inline NSString *extractIdWithFormat(GPBUnknownFieldSet *fields, NSIntege
     if (!ytpBool(@"nativeShare")) return %orig;
     if (!self.hasOnAppear)       return %orig;
 
-    id innertubeDescriptor = [%c(YTIInnertubeCommandExtensionRoot) innertubeCommand];
-    if (![self.onAppear hasExtension:innertubeDescriptor]) return %orig;
+    YTICommand *innertubeCommand = extensionMessage(self.onAppear, ^id {
+        Class root = %c(YTIInnertubeCommandExtensionRoot);
+        return [root respondsToSelector:@selector(innertubeCommand)] ? [root innertubeCommand] : nil;
+    }, kInnertubeCommandExtensionField, %c(YTICommand));
+    if (!innertubeCommand) return %orig;
 
-    YTICommand *innertubeCommand = [self.onAppear getExtension:innertubeDescriptor];
-    id shareSheetDescriptor = [%c(YTIUpdateShareSheetCommand) updateShareSheetCommand];
-    if (![innertubeCommand hasExtension:shareSheetDescriptor]) return %orig;
-
-    YTIUpdateShareSheetCommand *updateShareSheetCommand = [innertubeCommand getExtension:shareSheetDescriptor];
+    YTIUpdateShareSheetCommand *updateShareSheetCommand = extensionMessage(innertubeCommand, ^id {
+        Class command = %c(YTIUpdateShareSheetCommand);
+        return [command respondsToSelector:@selector(updateShareSheetCommand)] ? [command updateShareSheetCommand] : nil;
+    }, kUpdateShareSheetCommandExtensionField, %c(YTIUpdateShareSheetCommand));
+    if (![updateShareSheetCommand isKindOfClass:%c(YTIUpdateShareSheetCommand)]) return %orig;
     if (!updateShareSheetCommand.hasSerializedShareEntity) return %orig;
 
     GPBMessage *shareEntity = [%c(GPBMessage) deserializeFromString:updateShareSheetCommand.serializedShareEntity];
-    GPBUnknownFieldSet *fields = shareEntity.unknownFields;
+    if (!shareEntity) return %orig;
     NSString *shareUrl = nil;
 
     // Clip
-    if ([fields hasField:ShareEntityFieldClip]) {
-        GPBUnknownField *clipField = [fields getField:ShareEntityFieldClip];
-        if ([clipField.lengthDelimitedList count] == 1) {
-            GPBMessage *clipMsg = [%c(GPBMessage) parseFromData:[clipField.lengthDelimitedList firstObject] error:nil];
-            shareUrl = extractIdWithFormat(clipMsg.unknownFields, 1, @"https://youtube.com/clip/%@");
-        }
+    NSData *clipData = singleLengthDelimited(shareEntity, ShareEntityFieldClip);
+    if (clipData) {
+        GPBMessage *clipMsg = [%c(GPBMessage) parseFromData:clipData error:nil];
+        if (clipMsg) shareUrl = extractIdWithFormat(clipMsg, 1, @"https://youtube.com/clip/%@");
     }
 
     // Channel
-    if (!shareUrl) shareUrl = extractIdWithFormat(fields, ShareEntityFieldChannel, @"https://youtube.com/channel/%@");
+    if (!shareUrl) shareUrl = extractIdWithFormat(shareEntity, ShareEntityFieldChannel, @"https://youtube.com/channel/%@");
 
     // Playlist
     if (!shareUrl) {
-        shareUrl = extractIdWithFormat(fields, ShareEntityFieldPlaylist, @"%@");
+        shareUrl = extractIdWithFormat(shareEntity, ShareEntityFieldPlaylist, @"%@");
         if (shareUrl) {
             if (![shareUrl hasPrefix:@"PL"] && ![shareUrl hasPrefix:@"FL"])
                 shareUrl = [shareUrl stringByAppendingString:@"&playnext=1"];
@@ -114,7 +158,7 @@ static inline NSString *extractIdWithFormat(GPBUnknownFieldSet *fields, NSIntege
     }
 
     // Video
-    if (!shareUrl) shareUrl = extractIdWithFormat(fields, ShareEntityFieldVideo, @"https://youtube.com/watch?v=%@");
+    if (!shareUrl) shareUrl = extractIdWithFormat(shareEntity, ShareEntityFieldVideo, @"https://youtube.com/watch?v=%@");
 
     if (!shareUrl) return %orig;
 

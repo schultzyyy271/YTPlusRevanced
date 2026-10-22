@@ -16,9 +16,10 @@
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _blockedChannelSet =
-            [[[NSUserDefaults standardUserDefaults] arrayForKey:@"GonerinoBlockedChannels"] mutableCopy]
-                ?: [NSMutableSet set];
+        // Stored as an array; -mutableCopy would put an NSMutableArray in this NSMutableSet property
+        // and -allObjects would then throw on the next launch.
+        NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:@"GonerinoBlockedChannels"];
+        _blockedChannelSet = saved ? [NSMutableSet setWithArray:saved] : [NSMutableSet set];
     }
     return self;
 }

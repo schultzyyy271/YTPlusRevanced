@@ -236,6 +236,11 @@ static void openVideoAsRegular(NSString *videoID, UIView *sourceView, id firstRe
 - (void)decorateContext:(id)context { if (!ytpBool(@"noAds")) %orig; }
 %end
 
+// 21.41.5: renamed to …Impl; the account-scoped variant does the same AdShield/IDFA decoration
+%hook YTAdsInnerTubeContextDecoratorImpl
+- (void)decorateContext:(id)context { if (!ytpBool(@"noAds")) %orig; }
+%end
+
 %hook YTAccountScopedAdsInnerTubeContextDecorator
 - (void)decorateContext:(id)context { if (!ytpBool(@"noAds")) %orig; }
 %end
@@ -491,21 +496,35 @@ static BOOL isMerchShelfDescription(NSString *desc) {
 // Level 6: Additional config flags — merged into main YTColdConfig block below
 
 // Level 7: Filter promoted reels from the data source (from YouMod)
-// videoType == 3 means the reel is an ad — return nil to skip it entirely
+// reelWatchEndpoint.videoType == 3 means the reel is an ad — return nil to skip it entirely.
+// -[YTReelModel videoType] returns int; read it through a typed objc_msgSend, not performSelector.
+static BOOL YTPlusIsAdReel(id model) {
+    if (![model respondsToSelector:@selector(videoType)]) return NO;
+    return ((int (*)(id, SEL))objc_msgSend)(model, @selector(videoType)) == 3;
+}
+
 %hook YTReelDataSource
+// Pre-21.41 location of the factory (instance method on the data source)
 - (id)makeContentModelForEntry:(id)entry {
     id model = %orig;
-    if (ytpBool(@"noAds") && [model respondsToSelector:@selector(videoType)] && ((NSInteger)[model performSelector:@selector(videoType)]) == 3)
-        return nil;
-    return model;
+    return (ytpBool(@"noAds") && YTPlusIsAdReel(model)) ? nil : model;
 }
 - (void)setReels:(NSMutableOrderedSet *)reels {
     if (ytpBool(@"noAds")) {
         [reels removeObjectsAtIndexes:[reels indexesOfObjectsPassingTest:^BOOL(id obj, NSUInteger idx, BOOL *stop) {
-            return [obj respondsToSelector:@selector(videoType)] ? ((NSInteger)[obj performSelector:@selector(videoType)]) == 3 : NO;
+            return YTPlusIsAdReel(obj);
         }]];
     }
     %orig;
+}
+%end
+
+// 21.41.5: -[YTReelDataSource contentModelsForEntries:] builds every model through this class
+// method and skips nil results.
+%hook YTReelContentModel
++ (id)makeContentModelForEntry:(id)entry {
+    id model = %orig;
+    return (ytpBool(@"noAds") && YTPlusIsAdReel(model)) ? nil : model;
 }
 %end
 
@@ -799,7 +818,9 @@ static BOOL isMerchShelfDescription(NSString *desc) {
 - (void)setOverlayVisible:(BOOL)visible {
     %orig;
     if (!ytpBool(@"pauseOnOverlay")) return;
-    visible ? [self.playerViewController pause] : [self.playerViewController play];
+    // YTMainAppControlsOverlayView only has -playerViewController when iSponsorBlock's %property is installed
+    YTPlayerViewController *player = [self respondsToSelector:@selector(playerViewController)] ? self.playerViewController : YTPlusCurrentPlayerVC;
+    visible ? [player pause] : [player play];
 }
 %end
 
@@ -833,6 +854,25 @@ static BOOL isMerchShelfDescription(NSString *desc) {
 // iosUseSystemVolumeControlInFullscreen — removed; stockVolumeHUD now handled via YTWatchLayerViewController gate (below)
 // Shorts ad blocking — all removed in 21.16.2, ads blocked at overlay/data level instead
 - (BOOL)shortsConsumptionClientGlobalConfigEnableBackgroundRenderingOnShortsAds { return ytpBool(@"noAds") ? NO : %orig; }
+%end
+
+// 21.41.5: videoZoomFreeZoomEnabled is no longer read. Pinch zoom (free zoom replaced the old
+// zoom-to-fill overlay) is gated by -[YTMainAppVideoPlayerOverlayViewController isZoomEnabled]
+// (fullscreen + overlay renderer allowFreeZoom), and each gesture also asks
+// -[YTVideoFreeZoomOverlayView shouldRecognizeFreeZoomGesture].
+%hook YTMainAppVideoPlayerOverlayViewController
+- (BOOL)isZoomEnabled { return ytpBool(@"noFreeZoom") ? NO : %orig; }
+%end
+
+%hook YTVideoFreeZoomOverlayView
+- (BOOL)shouldRecognizeFreeZoomGesture { return ytpBool(@"noFreeZoom") ? NO : %orig; }
+%end
+
+// 21.41.5: enableHideChipsInTheCommentsHeaderOnScrollIos is no longer read. The engagement panel
+// header collapses its subheader (the comments sort chips) in its scroll callback; skipping it
+// keeps the chips pinned.
+%hook YTEngagementPanelHeaderView
+- (void)contentViewDidScrollWithOffset:(CGPoint)offset { if (!ytpBool(@"stickSortComments")) %orig; }
 %end
 
 // ─── Hide Comment Sort Chips ──────────────────────────────────────────────────
@@ -1011,6 +1051,7 @@ static void YTPHideShortsButtons(UIView *root) {
 - (id)quietProgressBarColor { return ytpBool(@"redProgressBar") ? [UIColor redColor] : %orig; }
 %end
 
+// Pre-21.41 location
 %hook YTInlinePlayerBarView
 - (void)setBufferedProgressBarColor:(id)arg1 {
     if (ytpBool(@"redProgressBar"))
@@ -1018,6 +1059,12 @@ static void YTPHideShortsButtons(UIView *root) {
     else
         %orig;
 }
+%end
+
+// 21.41.5: neither setter above is called any more; the played-progress colour of the main
+// player bar (and the Shorts bar) is applied through -[YTPlayerBarController setPlayedProgressBarColor:].
+%hook YTPlayerBarController
+- (void)setPlayedProgressBarColor:(UIColor *)color { %orig(ytpBool(@"redProgressBar") ? [UIColor redColor] : color); }
 %end
 
 // ─── Hints ───────────────────────────────────────────────────────────────────
@@ -1035,7 +1082,16 @@ static void YTPHideShortsButtons(UIView *root) {
 static void addEndTime(YTPlayerViewController *self, YTSingleVideoController *video, YTSingleVideoTime *time) {
     if (!ytpBool(@"videoEndTime")) return;
 
-    CGFloat rate = video.playbackRate != 0 ? video.playbackRate : 1.0;
+    // 21.41.5: -playbackRate is gone from both YTSingleVideoController and YTContainerVideoController;
+    // the current rate lives on activePlaybackRateModel.activeRate (float).
+    float rate = 0;
+    id rateModel = [video respondsToSelector:@selector(activePlaybackRateModel)]
+        ? ((id (*)(id, SEL))objc_msgSend)(video, @selector(activePlaybackRateModel)) : nil;
+    if ([rateModel respondsToSelector:@selector(activeRate)])
+        rate = ((float (*)(id, SEL))objc_msgSend)(rateModel, @selector(activeRate));
+    else if ([video respondsToSelector:@selector(playbackRate)])
+        rate = video.playbackRate;
+    if (rate <= 0) rate = 1.0f;
     NSTimeInterval remaining = (lround(video.totalMediaTime) - lround(time.time)) / rate;
     NSDate *endDate = [NSDate dateWithTimeIntervalSinceNow:remaining];
 
@@ -1113,7 +1169,12 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 
 %new
 - (void)turnOffCaptions {
-    if ([self.view.superview isKindOfClass:NSClassFromString(@"YTWatchView")])
+    if (![self.view.superview isKindOfClass:NSClassFromString(@"YTWatchView")]) return;
+    // 21.41.5 only has setActiveCaptionTrack:source:; source 4 is what YouTube's own
+    // -[YTPlayerBlockImpl disableCaptions:error:] passes when turning captions off.
+    if ([self respondsToSelector:@selector(setActiveCaptionTrack:source:)])
+        ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(self, @selector(setActiveCaptionTrack:source:), nil, 4);
+    else if ([self respondsToSelector:@selector(setActiveCaptionTrack:)])
         [self setActiveCaptionTrack:nil];
 }
 
@@ -1133,6 +1194,8 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 
     NetworkStatus status = [[Reachability reachabilityForInternetConnection] currentReachabilityStatus];
     NSInteger kQualityIndex = status == ReachableViaWiFi ? ytpInt(@"wiFiQualityIndex") : ytpInt(@"cellQualityIndex");
+    // 0 = "Default" for this network: leave YouTube's choice alone (the other network may be set)
+    if (kQualityIndex <= 0 || kQualityIndex >= 12) return;
 
     NSString *bestQualityLabel;
     int highestResolution = 0;
@@ -1143,6 +1206,9 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
             bestQualityLabel = format.qualityLabel;
         }
     }
+    // No formats loaded yet (or no active video): nothing to pick, and a nil label in the
+    // array literal below would throw.
+    if (!bestQualityLabel) return;
 
     NSArray *qualityLabels = @[@"Default", bestQualityLabel, @"2160p60", @"2160p",
                                 @"1440p60", @"1440p", @"1080p60", @"1080p",
@@ -1171,10 +1237,15 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
         }
     }
 
-    MLQuickMenuVideoQualitySettingFormatConstraint *fc = [[%c(MLQuickMenuVideoQualitySettingFormatConstraint) alloc] init];
-    if ([fc respondsToSelector:@selector(initWithVideoQualitySetting:formatSelectionReason:qualityLabel:)]) {
-        [self.activeVideo setVideoFormatConstraint:[fc initWithVideoQualitySetting:3 formatSelectionReason:2 qualityLabel:qualityLabel]];
-    }
+    Class constraintClass = %c(MLQuickMenuVideoQualitySettingFormatConstraint);
+    if (![constraintClass instancesRespondToSelector:@selector(initWithVideoQualitySetting:formatSelectionReason:qualityLabel:)]) return;
+    MLQuickMenuVideoQualitySettingFormatConstraint *fc = [[constraintClass alloc] initWithVideoQualitySetting:3 formatSelectionReason:2 qualityLabel:qualityLabel];
+    // 21.41.5: activeVideo may be a YTContainerVideoController, which lacks setVideoFormatConstraint:.
+    // The player-level setter forwards to the playback controller for whichever video is active.
+    if ([self respondsToSelector:@selector(setVideoFormatConstraint:)])
+        ((void (*)(id, SEL, id))objc_msgSend)(self, @selector(setVideoFormatConstraint:), fc);
+    else if ([self.activeVideo respondsToSelector:@selector(setVideoFormatConstraint:)])
+        [self.activeVideo setVideoFormatConstraint:fc];
 }
 
 - (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
@@ -1313,25 +1384,36 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 }
 %end
 
-// CONFIRMED download-tap funnel: -[YTGetDownloadActionCommandHandler executeWithCommand:...]
+// CONFIRMED download-tap funnel: -[YTGetDownloadActionCommandHandler(Impl) executeWithCommand:...]
 // is the handler for the "get download action" command the Download button/menu dispatches. It
 // shows a spinner, reads maximumOfflineVideoQuality, and makes the request whose response decides
 // download-vs-Premium-upsell. Intercept it -> open the YTPlus download manager (free). This is the
 // general download entry, so it covers the 3-dot menu and the action-bar/header button.
+// The class was renamed to …Impl in 21.41.5; both names are hooked.
+static BOOL YTPlusInterceptDownloadCommand(UIView *view) {
+    if (!ytpBool(@"downloadManager") || ytpBool(@"noPlayerDownloadButton")) return NO;
+    YTPlayerViewController *player = YTPlusCurrentPlayerVC;
+    YTPlusShowDownloadMgr(player, YTPlusPresenter(view, player), view);
+    return YES;   // skip YouTube's download-action request / Premium upsell
+}
+
 %hook YTGetDownloadActionCommandHandler
 - (void)executeWithCommand:(id)command entry:(id)entry fromView:(UIView *)view sender:(id)sender {
-    if (ytpBool(@"downloadManager") && !ytpBool(@"noPlayerDownloadButton")) {
-        YTPlayerViewController *player = YTPlusCurrentPlayerVC;
-        YTPlusShowDownloadMgr(player, YTPlusPresenter(view, player), view);
-        return;   // skip YouTube's download-action request / Premium upsell
-    }
-    %orig;
+    if (!YTPlusInterceptDownloadCommand(view)) %orig;
+}
+%end
+
+%hook YTGetDownloadActionCommandHandlerImpl
+- (void)executeWithCommand:(id)command entry:(id)entry fromView:(UIView *)view sender:(id)sender {
+    if (!YTPlusInterceptDownloadCommand(view)) %orig;
 }
 %end
 
 // ─── Hide Player Action Buttons ───────────────────────────────────────────────
 
 static BOOL findCell(ASNodeController *nodeController, NSArray *identifiers) {
+    // Only ELMNodeController implements -children in 21.41.5; [node controller] can be any ASNodeController
+    if (![nodeController respondsToSelector:@selector(children)]) return NO;
     for (id child in [nodeController children]) {
         if ([child isKindOfClass:%c(ELMNodeController)]) {
             for (ELMComponent *elmChild in [(ELMNodeController *)child children]) {
@@ -1508,6 +1590,7 @@ static BOOL isAdDescription(NSString *desc) {
 }
 %end
 
+// Pre-21.41 Shorts header (per-element setters). Removed in 21.41.5 — see the pruner below.
 %hook YTReelWatchHeaderView
 - (void)setChannelBarElementRenderer:(id)renderer { if (!ytpBool(@"hideShortsChannelName")) %orig; }
 - (void)setHeaderRenderer:(id)renderer { if (!ytpBool(@"hideShortsDescription")) %orig; }
@@ -1516,6 +1599,303 @@ static BOOL isAdDescription(NSString *desc) {
 - (void)setActionElement:(id)renderer { if (!ytpBool(@"hideShortsPromoCards")) %orig; }
 - (void)setBadgeRenderer:(id)renderer { if (!ytpBool(@"hideShortsThanks")) %orig; }
 - (void)setMultiFormatLinkElementRenderer:(id)renderer { if (!ytpBool(@"hideShortsSource")) %orig; }
+%end
+
+// ─── Shorts metapanel + action bar (21.41.5+) ─────────────────────────────────
+// The Shorts header and action bar are no longer ObjC views with per-item setters. The reel item
+// watch response carries one ELM element (YTIElementRenderer.elementData, raw ELMPBElement bytes)
+// whose YTIYouTubeModel holds a YTIReelPlayerOverlayViewModel; the bundled reel_player_overlay
+// template renders it in C++. The per-item view models (carousel, suggested action, product
+// sticker…) have no ObjC classes at all, so the items are removed at the protobuf wire level
+// before the element reaches ELM. Field numbers come from the GPB descriptors in the 21.41.5
+// binary and were checked against live reel_item_watch responses:
+//   ELMPBElement.type(1) → ELMPBType ext componentType(168777401) → ELMPBComponentType.model(5)
+//   → ELMPBModel ext youtubeModel(413471385) → YTIYouTubeModel.viewModel(1) → YTIRenderer:
+//     reelPlayerOverlayViewModel(2041): metapanel(1), actionBar(3) → YTIRenderer
+//     reelMetapanelViewModel(1198).metadataItems(1): reelChannelBar 1213, shortsVideoTitle 1080,
+//       shortsSuggestedAction 1209, productSticker 1478, badge 1147, reelCarousel 2252
+//       reelCarousel.buttons(1) → carouselButton(2281).buttonViewModel(1) → buttonViewModel ext
+//       (461054335).onTap(4) → innertubeCommand(169495254) → browseEndpoint 48687626 (browseId(2)
+//       "FEsfv_audio_pivot" = sound) | watchEndpoint 48687757 / reelWatchEndpoint 139608561 (source)
+//     reelActionBarViewModel(1092).buttonViewModels(1): likeButtonViewModel 484585818,
+//       dislikeButtonViewModel 484590786, segmentedLikeDislikeButtonViewModel 484586709,
+//       buttonViewModel 461054335 with accessibilityId(17) id.reel_{comment,share,remix}_button
+typedef NS_OPTIONS(uint32_t, YTPShortsPart) {
+    YTPShortsChannel     = 1 << 0,
+    YTPShortsDescription = 1 << 1,
+    YTPShortsPromo       = 1 << 2,
+    YTPShortsBadge       = 1 << 3,
+    YTPShortsAudio       = 1 << 4,
+    YTPShortsSource      = 1 << 5,
+    YTPShortsLike        = 1 << 6,
+    YTPShortsComments    = 1 << 7,
+    YTPShortsShare       = 1 << 8,
+    YTPShortsRemix       = 1 << 9,
+    YTPShortsDislike     = 1 << 10,
+};
+
+static YTPShortsPart YTPShortsHiddenParts(void) {
+    YTPShortsPart hidden = 0;
+    if (ytpBool(@"hideShortsChannelName")) hidden |= YTPShortsChannel;
+    if (ytpBool(@"hideShortsDescription")) hidden |= YTPShortsDescription;
+    if (ytpBool(@"hideShortsPromoCards"))  hidden |= YTPShortsPromo;
+    if (ytpBool(@"hideShortsThanks"))      hidden |= YTPShortsBadge;
+    if (ytpBool(@"hideShortsAudioTrack"))  hidden |= YTPShortsAudio;
+    if (ytpBool(@"hideShortsSource"))      hidden |= YTPShortsSource;
+    if (ytpBool(@"hideShortsLike"))        hidden |= YTPShortsLike;
+    if (ytpBool(@"hideShortsComments"))    hidden |= YTPShortsComments;
+    if (ytpBool(@"hideShortsShare"))       hidden |= YTPShortsShare;
+    if (ytpBool(@"hideShortsRemix"))       hidden |= YTPShortsRemix;
+    if (ytpBool(@"hideShortsDislike"))     hidden |= YTPShortsDislike;
+    return hidden;
+}
+
+typedef struct { const uint8_t *bytes; size_t length; } YTPPBSlice;
+
+static BOOL YTPPBVarint(YTPPBSlice s, size_t *i, uint64_t *value) {
+    uint64_t result = 0;
+    for (unsigned shift = 0; shift < 64; shift += 7) {
+        if (*i >= s.length) return NO;
+        uint8_t byte = s.bytes[(*i)++];
+        result |= (uint64_t)(byte & 0x7f) << shift;
+        if (!(byte & 0x80)) { *value = result; return YES; }
+    }
+    return NO;
+}
+
+// Reads the field record at *i and advances past it. payload is set for length-delimited fields.
+static BOOL YTPPBField(YTPPBSlice s, size_t *i, uint32_t *field, uint8_t *wireType, YTPPBSlice *payload) {
+    uint64_t key, value;
+    if (!YTPPBVarint(s, i, &key) || (key >> 3) == 0 || (key >> 3) > 0x1FFFFFFF) return NO;
+    *field = (uint32_t)(key >> 3);
+    *wireType = key & 7;
+    *payload = (YTPPBSlice){ NULL, 0 };
+    switch (*wireType) {
+        case 0: return YTPPBVarint(s, i, &value);
+        case 1: if (s.length - *i < 8) return NO; *i += 8; return YES;
+        case 5: if (s.length - *i < 4) return NO; *i += 4; return YES;
+        case 2:
+            if (!YTPPBVarint(s, i, &value) || value > s.length - *i) return NO;
+            *payload = (YTPPBSlice){ s.bytes + *i, (size_t)value };
+            *i += (size_t)value;
+            return YES;
+        default: return NO; // groups do not occur in these messages
+    }
+}
+
+// First length-delimited occurrence of `target` among the top-level fields of `s`.
+static BOOL YTPPBFirst(YTPPBSlice s, uint32_t target, YTPPBSlice *out) {
+    size_t i = 0;
+    uint32_t field; uint8_t wireType; YTPPBSlice payload;
+    while (i < s.length) {
+        if (!YTPPBField(s, &i, &field, &wireType, &payload)) return NO;
+        if (field == target && wireType == 2) { *out = payload; return YES; }
+    }
+    return NO;
+}
+
+static BOOL YTPPBEquals(YTPPBSlice s, const char *string) {
+    size_t length = strlen(string);
+    return s.length == length && memcmp(s.bytes, string, length) == 0;
+}
+
+static void YTPPBAppendVarint(NSMutableData *data, uint64_t value) {
+    uint8_t buffer[10];
+    size_t n = 0;
+    do {
+        buffer[n] = value & 0x7f;
+        value >>= 7;
+        if (value) buffer[n] |= 0x80;
+        n++;
+    } while (value);
+    [data appendBytes:buffer length:n];
+}
+
+typedef NS_ENUM(NSInteger, YTPPBAction) { YTPPBKeep, YTPPBDrop, YTPPBReplace };
+typedef YTPPBAction (*YTPPBVisitor)(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement);
+
+// Re-encodes `s`, letting `visit` keep, drop or replace each length-delimited field; all other
+// bytes are copied verbatim. Returns nil when nothing changed or `s` is not a well-formed message.
+static NSData *YTPPBRewrite(YTPPBSlice s, YTPShortsPart hidden, YTPPBVisitor visit) {
+    NSMutableData *out = nil;
+    size_t i = 0;
+    while (i < s.length) {
+        size_t start = i;
+        uint32_t field; uint8_t wireType; YTPPBSlice payload;
+        if (!YTPPBField(s, &i, &field, &wireType, &payload)) return nil;
+        NSData *replacement = nil;
+        YTPPBAction action = wireType == 2 ? visit(field, payload, hidden, &replacement) : YTPPBKeep;
+        if (action == YTPPBKeep) {
+            if (out) [out appendBytes:s.bytes + start length:i - start];
+            continue;
+        }
+        if (!out) {
+            out = [NSMutableData dataWithCapacity:s.length];
+            [out appendBytes:s.bytes length:start];
+        }
+        if (action == YTPPBReplace) {
+            YTPPBAppendVarint(out, ((uint64_t)field << 3) | 2);
+            YTPPBAppendVarint(out, replacement.length);
+            [out appendData:replacement];
+        }
+    }
+    return out;
+}
+
+static YTPPBSlice YTPPBSliceOf(NSData *data) { return (YTPPBSlice){ data.bytes, data.length }; }
+
+static YTPShortsPart YTPShortsMetadataItemPart(YTPPBSlice item) {
+    size_t i = 0;
+    uint32_t field; uint8_t wireType; YTPPBSlice payload;
+    while (i < item.length) {
+        if (!YTPPBField(item, &i, &field, &wireType, &payload)) return 0;
+        if (wireType != 2) continue;
+        switch (field) {
+            case 1213: return YTPShortsChannel;
+            case 1080: return YTPShortsDescription;
+            case 1209: case 1478: return YTPShortsPromo;
+            case 1147: return YTPShortsBadge;
+        }
+    }
+    return 0;
+}
+
+static YTPShortsPart YTPShortsCarouselButtonPart(YTPPBSlice button) {
+    static const uint32_t path[] = { 2281, 1, 461054335, 4, 169495254 };
+    YTPPBSlice command = button;
+    for (size_t k = 0; k < sizeof(path) / sizeof(path[0]); k++)
+        if (!YTPPBFirst(command, path[k], &command)) return 0;
+    size_t i = 0;
+    uint32_t field; uint8_t wireType; YTPPBSlice payload;
+    while (i < command.length) {
+        if (!YTPPBField(command, &i, &field, &wireType, &payload)) return 0;
+        if (wireType != 2) continue;
+        YTPPBSlice browseId;
+        if (field == 48687626 && YTPPBFirst(payload, 2, &browseId) && YTPPBEquals(browseId, "FEsfv_audio_pivot")) return YTPShortsAudio;
+        if (field == 48687757 || field == 139608561) return YTPShortsSource;
+    }
+    return 0;
+}
+
+// Parts a single action-bar entry renders; the entry is dropped only when all of them are hidden
+static YTPShortsPart YTPShortsActionButtonParts(YTPPBSlice button) {
+    YTPPBSlice model, accessibilityId;
+    if (YTPPBFirst(button, 484585818, &model)) return YTPShortsLike;
+    if (YTPPBFirst(button, 484590786, &model)) return YTPShortsDislike;
+    if (YTPPBFirst(button, 484586709, &model)) return YTPShortsLike | YTPShortsDislike;
+    if (!YTPPBFirst(button, 461054335, &model) || !YTPPBFirst(model, 17, &accessibilityId)) return 0;
+    if (YTPPBEquals(accessibilityId, "id.reel_comment_button")) return YTPShortsComments;
+    if (YTPPBEquals(accessibilityId, "id.reel_share_button")) return YTPShortsShare;
+    if (YTPPBEquals(accessibilityId, "id.reel_remix_button")) return YTPShortsRemix;
+    return 0;
+}
+
+static YTPPBAction YTPCarouselButtonsVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
+    return field == 1 && (YTPShortsCarouselButtonPart(payload) & hidden) ? YTPPBDrop : YTPPBKeep;
+}
+
+static YTPPBAction YTPCarouselItemVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
+    if (field != 2252) return YTPPBKeep;
+    *replacement = YTPPBRewrite(payload, hidden, YTPCarouselButtonsVisitor);
+    return *replacement ? YTPPBReplace : YTPPBKeep;
+}
+
+static YTPPBAction YTPMetapanelVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
+    if (field != 1) return YTPPBKeep;
+    if (YTPShortsMetadataItemPart(payload) & hidden) return YTPPBDrop;
+    NSData *item = YTPPBRewrite(payload, hidden, YTPCarouselItemVisitor);
+    if (!item) return YTPPBKeep;
+    YTPPBSlice carousel, button;
+    // An emptied carousel would render as a blank row
+    if (YTPPBFirst(YTPPBSliceOf(item), 2252, &carousel) && !YTPPBFirst(carousel, 1, &button)) return YTPPBDrop;
+    *replacement = item;
+    return YTPPBReplace;
+}
+
+static YTPPBAction YTPActionBarVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
+    YTPShortsPart parts = field == 1 ? YTPShortsActionButtonParts(payload) : 0;
+    return parts && (parts & hidden) == parts ? YTPPBDrop : YTPPBKeep;
+}
+
+static YTPPBAction YTPShortsRendererVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement);
+
+static YTPPBAction YTPOverlayViewModelVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
+    if (field != 1 && field != 3) return YTPPBKeep; // metapanel, actionBar
+    *replacement = YTPPBRewrite(payload, hidden, YTPShortsRendererVisitor);
+    return *replacement ? YTPPBReplace : YTPPBKeep;
+}
+
+static YTPPBAction YTPShortsRendererVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
+    YTPPBVisitor next = field == 2041 ? YTPOverlayViewModelVisitor
+                      : field == 1198 ? YTPMetapanelVisitor
+                      : field == 1092 ? YTPActionBarVisitor
+                      : NULL;
+    if (!next) return YTPPBKeep;
+    *replacement = YTPPBRewrite(payload, hidden, next);
+    return *replacement ? YTPPBReplace : YTPPBKeep;
+}
+
+#define YTP_PB_DESCEND(name, targetField, inner) \
+    static YTPPBAction name(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) { \
+        if (field != (targetField)) return YTPPBKeep; \
+        *replacement = YTPPBRewrite(payload, hidden, inner); \
+        return *replacement ? YTPPBReplace : YTPPBKeep; \
+    }
+YTP_PB_DESCEND(YTPYouTubeModelVisitor, 1, YTPShortsRendererVisitor)
+YTP_PB_DESCEND(YTPElementModelVisitor, 413471385, YTPYouTubeModelVisitor)
+YTP_PB_DESCEND(YTPComponentTypeVisitor, 5, YTPElementModelVisitor)
+YTP_PB_DESCEND(YTPElementTypeVisitor, 168777401, YTPComponentTypeVisitor)
+#undef YTP_PB_DESCEND
+
+static YTPPBAction YTPElementVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
+    YTPPBVisitor next = field == 1 ? YTPElementTypeVisitor : field == 3 ? YTPElementVisitor : NULL; // type, childElements
+    if (!next) return YTPPBKeep;
+    *replacement = YTPPBRewrite(payload, hidden, next);
+    return *replacement ? YTPPBReplace : YTPPBKeep;
+}
+
+// YTIElementExtensionRoot_element: the bytes extension behind -[YTIElementRenderer elementData]
+static const uint32_t kYTPElementDataExtensionField = 172660663;
+
+static void YTPPruneShortsElementRenderer(id renderer) {
+    YTPShortsPart hidden = YTPShortsHiddenParts();
+    if (!hidden || ![renderer respondsToSelector:@selector(elementData)] || ![renderer respondsToSelector:@selector(extensionsCurrentlySet)]) return;
+    // The getter also materialises server "client filler block" elements into the bytes extension
+    NSData *data = ((NSData *(*)(id, SEL))objc_msgSend)(renderer, @selector(elementData));
+    if (![data isKindOfClass:NSData.class] || data.length == 0) return;
+    NSData *pruned = YTPPBRewrite(YTPPBSliceOf(data), hidden, YTPElementVisitor);
+    if (!pruned) return;
+    NSArray *extensions = ((NSArray *(*)(id, SEL))objc_msgSend)(renderer, @selector(extensionsCurrentlySet));
+    for (id descriptor in extensions) {
+        if ([descriptor respondsToSelector:@selector(fieldNumber)] &&
+            ((uint32_t (*)(id, SEL))objc_msgSend)(descriptor, @selector(fieldNumber)) == kYTPElementDataExtensionField) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(renderer, @selector(setExtension:value:), descriptor, pruned);
+            return;
+        }
+    }
+}
+
+static id YTPMessageChild(id message, SEL getter) {
+    return [message respondsToSelector:getter] ? ((id (*)(id, SEL))objc_msgSend)(message, getter) : nil;
+}
+
+%hook YTReelPlayerViewController
+// Earliest point the reel item watch response is consumed (YTShortsPlayerViewController and the
+// ads subclass call through to this implementation)
+- (void)handleReelItemWatchResponse:(id)response prefetchType:(int)prefetchType watchRequestIndex:(unsigned long long)requestIndex {
+    if (YTPShortsHiddenParts()) {
+        id overlay = YTPMessageChild(YTPMessageChild(response, @selector(overlay)), @selector(reelPlayerOverlayRenderer));
+        YTPPruneShortsElementRenderer(YTPMessageChild(YTPMessageChild(overlay, @selector(playerOverlay)), @selector(elementRenderer)));
+        YTPPruneShortsElementRenderer(YTPMessageChild(YTPMessageChild(overlay, @selector(metapanel)), @selector(elementRenderer)));
+    }
+    %orig;
+}
+%end
+
+%hook YTReelWatchPlaybackOverlayView
+- (void)setPlayerOverlayElementRenderer:(id)renderer { YTPPruneShortsElementRenderer(renderer); %orig; }
+- (void)setMetapanelElementRenderer:(id)renderer { YTPPruneShortsElementRenderer(renderer); %orig; }
+- (void)setActionBarElementRenderer:(id)renderer { YTPPruneShortsElementRenderer(renderer); %orig; }
 %end
 
 // ─── Pinch to Fullscreen (Shorts) ────────────────────────────────────────────
@@ -1588,22 +1968,27 @@ static void downloadImageFromURL(UIResponder *responder, NSURL *URL, BOOL downlo
     } else {
         downloadURL = URL;
     }
+    // NSURLSession and PHPhotoLibrary call back on background queues; toasts and the pasteboard are UI.
     [[NSURLSession.sharedSession dataTaskWithURL:downloadURL completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        if (data) {
-            if (download) {
-                [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-                    PHAssetCreationRequest *req = [PHAssetCreationRequest creationRequestForAsset];
-                    [req addResourceWithType:PHAssetResourceTypePhoto data:data options:nil];
-                } completionHandler:^(BOOL success, NSError *err) {
-                    [[%c(YTToastResponderEvent) eventWithMessage:success ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), err.localizedDescription] firstResponder:responder] send];
-                }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (data) {
+                if (download) {
+                    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+                        PHAssetCreationRequest *req = [PHAssetCreationRequest creationRequestForAsset];
+                        [req addResourceWithType:PHAssetResourceTypePhoto data:data options:nil];
+                    } completionHandler:^(BOOL success, NSError *err) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [[%c(YTToastResponderEvent) eventWithMessage:success ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), err.localizedDescription] firstResponder:responder] send];
+                        });
+                    }];
+                } else {
+                    [UIPasteboard generalPasteboard].image = [UIImage imageWithData:data];
+                    [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:responder] send];
+                }
             } else {
-                [UIPasteboard generalPasteboard].image = [UIImage imageWithData:data];
-                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:responder] send];
+                [[%c(YTToastResponderEvent) eventWithMessage:[NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), error.localizedDescription] firstResponder:responder] send];
             }
-        } else {
-            [[%c(YTToastResponderEvent) eventWithMessage:[NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), error.localizedDescription] firstResponder:responder] send];
-        }
+        });
     }] resume];
 }
 
@@ -1742,7 +2127,9 @@ static void genImageFromLayer(CALayer *layer, UIColor *bgColor, void (^completio
     [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SavePostAsImage") titleColor:accent iconImage:YTPImageNamed(@"yt_outline_image_24pt") iconColor:accent disableAutomaticButtonColor:YES accessibilityIdentifier:nil handler:^{
         genImageFromLayer(layer, bg, ^(UIImage *img) {
             [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{ PHAssetCreationRequest *r = [PHAssetCreationRequest creationRequestForAssetFromImage:img]; r.creationDate = [NSDate date]; } completionHandler:^(BOOL success, NSError *err) {
-                [[%c(YTToastResponderEvent) eventWithMessage:success ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), err.localizedDescription] firstResponder:containerNode.closestViewController] send];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[%c(YTToastResponderEvent) eventWithMessage:success ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), err.localizedDescription] firstResponder:containerNode.closestViewController] send];
+                });
             }];
         });
     }]];
@@ -1766,7 +2153,9 @@ static void genImageFromLayer(CALayer *layer, UIColor *bgColor, void (^completio
     [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SaveCommentAsImage") iconImage:YTPImageNamed(@"yt_outline_image_24pt") style:0 handler:^{
         genImageFromLayer(layer, bg, ^(UIImage *img) {
             [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{ PHAssetCreationRequest *r = [PHAssetCreationRequest creationRequestForAssetFromImage:img]; r.creationDate = [NSDate date]; } completionHandler:^(BOOL s, NSError *err) {
-                [[%c(YTToastResponderEvent) eventWithMessage:s ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), err.localizedDescription] firstResponder:containerNode.closestViewController] send];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[%c(YTToastResponderEvent) eventWithMessage:s ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), err.localizedDescription] firstResponder:containerNode.closestViewController] send];
+                });
             }];
         });
     }]];
@@ -1950,6 +2339,7 @@ typedef void (^YTPlusRangeDownloadProgress)(unsigned long long completedBytes);
 @property (nonatomic, strong) NSURLSessionDownloadTask *task;
 @property (nonatomic, strong) NSURLSessionDataTask *metadataTask;
 @property (nonatomic, strong) YTPlusRangeDownloader *rangeDownloader;
+@property (nonatomic, strong) AVAssetExportSession *exporter;
 @property (nonatomic, strong) UIAlertController *progressAlert;
 @property (nonatomic, strong) UIProgressView *progressView;
 @property (nonatomic, weak) UIViewController *presenter;
@@ -2458,7 +2848,8 @@ static NSString *YTPlusSanitizedFileName(NSString *name) {
     NSArray *parts = [name componentsSeparatedByCharactersInSet:invalid];
     NSString *clean = [[parts componentsJoinedByString:@" "] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     while ([clean containsString:@"  "]) clean = [clean stringByReplacingOccurrencesOfString:@"  " withString:@" "];
-    if (clean.length > 120) clean = [clean substringToIndex:120];
+    // Cut on a composed-character boundary so emoji/surrogate pairs are never split
+    if (clean.length > 120) clean = [clean substringWithRange:[clean rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 120)]];
     return clean.length ? clean : @"YouTube Video";
 }
 
@@ -3398,13 +3789,15 @@ static NSURL *YTPlusThumbnailURL(NSString *videoID) {
 }
 
 static void YTPlusRequestPhotos(void (^completion)(BOOL granted)) {
+    // The authorization handler runs on an arbitrary queue; every caller continues with UI work.
+    void (^onMain)(BOOL) = ^(BOOL granted) { dispatch_async(dispatch_get_main_queue(), ^{ completion(granted); }); };
     if (@available(iOS 14.0, *)) {
         [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
-            completion(status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited);
+            onMain(status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited);
         }];
     } else {
         [PHPhotoLibrary requestAuthorization:^(PHAuthorizationStatus status) {
-            completion(status == PHAuthorizationStatusAuthorized);
+            onMain(status == PHAuthorizationStatusAuthorized);
         }];
     }
 }
@@ -3539,6 +3932,8 @@ static void YTPlusPresentMenu(NSString *title, NSArray <YTPlusMenuItem *> *items
     [self.task cancel];
     [self.metadataTask cancel];
     [self.rangeDownloader cancel];
+    [self.exporter cancelExport];
+    self.exporter = nil;
     YTPlusCancelFFmpeg();
     self.task = nil;
     self.metadataTask = nil;
@@ -3920,11 +4315,13 @@ static void YTPlusPresentMenu(NSString *title, NSArray <YTPlusMenuItem *> *items
     exporter.outputFileType = AVFileTypeMPEG4;
     exporter.shouldOptimizeForNetworkUse = YES;
 
+    self.exporter = exporter;
     __weak typeof(self) weakSelf = self;
     [exporter exportAsynchronouslyWithCompletionHandler:^{
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self = weakSelf;
-            if (!self) return;
+            if (!self || self.cancelled || self.exporter != exporter) return;
+            self.exporter = nil;
             if (exporter.status == AVAssetExportSessionStatusCompleted) {
                 [self completeWithFileURL:outputURL isVideo:YES presenter:presenter];
             } else {
@@ -3977,11 +4374,13 @@ static void YTPlusPresentMenu(NSString *title, NSArray <YTPlusMenuItem *> *items
     exporter.outputFileType = AVFileTypeMPEG4;
     exporter.shouldOptimizeForNetworkUse = YES;
 
+    self.exporter = exporter;
     __weak typeof(self) weakSelf = self;
     [exporter exportAsynchronouslyWithCompletionHandler:^{
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self = weakSelf;
-            if (!self) return;
+            if (!self || self.cancelled || self.exporter != exporter) return;
+            self.exporter = nil;
             if (exporter.status == AVAssetExportSessionStatusCompleted) {
                 [self completeWithFileURL:outputURL isVideo:YES presenter:presenter];
             } else {
@@ -3994,26 +4393,33 @@ static void YTPlusPresentMenu(NSString *title, NSArray <YTPlusMenuItem *> *items
 - (void)completeWithFileURL:(NSURL *)fileURL isVideo:(BOOL)isVideo presenter:(UIViewController *)presenter {
     self.active = NO;
     [self updateProgressTitle:@"Download completed" progress:1.0f];
-    [self.progressAlert dismissViewControllerAnimated:YES completion:nil];
+    UIAlertController *alert = self.progressAlert;
     self.progressAlert = nil;
     self.progressView = nil;
+    [self cleanupTemporaryFiles];
 
-    BOOL canSaveToPhotos = isVideo && YTPlusCanSavePhotos(fileURL);
-    if (isVideo && ytpBool(@"downloadSaveToPhotos") && canSaveToPhotos) {
-        [self cleanupTemporaryFiles];
-        YTPlusSaveToPhotos(fileURL, presenter, ^(BOOL success, NSError *error) {
-            if (success) {
-                YTPlusSendToast(@"Saved to Photos", presenter);
-            } else {
-                YTPlusSendToast(error.localizedDescription ?: @"Cannot save to Photos", presenter);
-                YTPlusShareFile(fileURL, presenter);
-            }
-        });
-    } else {
-        [self cleanupTemporaryFiles];
-        // Always present the share sheet so users can choose where to save
-        YTPlusShareFile(fileURL, presenter);
-    }
+    void (^deliver)(void) = ^{
+        BOOL canSaveToPhotos = isVideo && YTPlusCanSavePhotos(fileURL);
+        if (isVideo && ytpBool(@"downloadSaveToPhotos") && canSaveToPhotos) {
+            YTPlusSaveToPhotos(fileURL, presenter, ^(BOOL success, NSError *error) {
+                if (success) {
+                    YTPlusSendToast(@"Saved to Photos", presenter);
+                } else {
+                    YTPlusSendToast(error.localizedDescription ?: @"Cannot save to Photos", presenter);
+                    YTPlusShareFile(fileURL, presenter);
+                }
+            });
+        } else {
+            // Always present the share sheet so users can choose where to save
+            YTPlusShareFile(fileURL, presenter);
+        }
+    };
+    // The progress alert sits on the same presenter; UIKit rejects a new presentation while its
+    // dismissal animation is running, so deliver from the dismissal completion.
+    if (alert.presentingViewController)
+        [alert dismissViewControllerAnimated:YES completion:deliver];
+    else
+        deliver();
 }
 
 - (void)failWithError:(NSError *)error {
@@ -4036,6 +4442,13 @@ static void YTPlusPresentMenu(NSString *title, NSArray <YTPlusMenuItem *> *items
 
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didFinishDownloadingToURL:(NSURL *)location {
     self.finishedCurrentFile = YES;
+    // Download tasks deliver 4xx/5xx bodies as a finished file; treat those as failures.
+    NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)downloadTask.response : nil;
+    if (http && (http.statusCode < 200 || http.statusCode > 299)) {
+        if (self.fileCompletion)
+            self.fileCompletion(nil, [NSError errorWithDomain:@"YTPlus" code:http.statusCode userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Download failed (HTTP %ld)", (long)http.statusCode]}]);
+        return;
+    }
     NSError *error = nil;
     [NSFileManager.defaultManager removeItemAtURL:self.destinationURL error:nil];
     [NSFileManager.defaultManager moveItemAtURL:location toURL:self.destinationURL error:&error];
@@ -4491,7 +4904,16 @@ BOOL isTabSelected = NO;
 }
 %end
 
+// Pre-21.41 location
 %hook YTPivotBarViewController
+- (void)showPivotBar {
+    if (!ytpBool(@"shortsOnlyMode")) { %orig; isOverlayShown = YES; }
+}
+%end
+
+// 21.41.5: showPivotBar lives on the app view controller; every caller (Shorts root VC,
+// scrollable nav controller, search/web VCs) messages it there.
+%hook YTAppViewControllerImpl
 - (void)showPivotBar {
     if (!ytpBool(@"shortsOnlyMode")) { %orig; isOverlayShown = YES; }
 }
@@ -4526,8 +4948,11 @@ BOOL isTabSelected = NO;
 %new
 - (void)didTapCopyInfoButton:(UIButton *)sender {
     YTPlayerViewController *playerVC = self.resizeDelegate.parentViewController.parentViewController.parentViewController.playerViewController;
-    NSString *title = playerVC.playerResponse.playerData.videoDetails.title;
-    NSString *desc = playerVC.playerResponse.playerData.videoDetails.shortDescription;
+    // 21.41.5 removed -playerResponse; -contentPlayerResponse returns the same YTPlayerResponse
+    SEL responseSel = [playerVC respondsToSelector:@selector(playerResponse)] ? @selector(playerResponse) : @selector(contentPlayerResponse);
+    YTPlayerResponse *response = [playerVC respondsToSelector:responseSel] ? ((YTPlayerResponse *(*)(id, SEL))objc_msgSend)(playerVC, responseSel) : nil;
+    NSString *title = response.playerData.videoDetails.title;
+    NSString *desc = response.playerData.videoDetails.shortDescription;
     YTDefaultSheetController *sheet = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
     [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyTitle") iconImage:YTPImageNamed(@"yt_outline_text_box_24pt") style:0 handler:^{
         [UIPasteboard generalPasteboard].string = title;
@@ -4571,7 +4996,8 @@ static void manageSpeedmaster(UILongPressGestureRecognizer *gesture, YTMainAppVi
 
 %new
 - (void)speedmasterYtPlus:(UILongPressGestureRecognizer *)gesture {
-    manageSpeedmaster(gesture, self.delegate, self.scrubUserEducationView);
+    YTInlinePlayerScrubUserEducationView *edu = [self respondsToSelector:@selector(scrubUserEducationView)] ? self.scrubUserEducationView : nil;
+    manageSpeedmaster(gesture, self.delegate, edu);
 }
 %end
 
@@ -4580,7 +5006,10 @@ static void manageSpeedmaster(UILongPressGestureRecognizer *gesture, YTMainAppVi
     if (ytpInt(@"speedIndex") == 0) return;
     if (ytpInt(@"speedIndex") == 1) return %orig;
     YTMainAppVideoPlayerOverlayViewController *delegate = [self valueForKey:@"_delegate"];
-    YTInlinePlayerScrubUserEducationView *edu = (YTInlinePlayerScrubUserEducationView *)delegate.videoPlayerOverlayView.scrubUserEducationView;
+    // scrubUserEducationView was removed from the overlay view in 21.41.5; the speed change works without it
+    UIView *overlayView = delegate.videoPlayerOverlayView;
+    YTInlinePlayerScrubUserEducationView *edu = [overlayView respondsToSelector:@selector(scrubUserEducationView)]
+        ? (YTInlinePlayerScrubUserEducationView *)((YTMainAppVideoPlayerOverlayView *)overlayView).scrubUserEducationView : nil;
     manageSpeedmaster(gesture, delegate, edu);
 }
 %end

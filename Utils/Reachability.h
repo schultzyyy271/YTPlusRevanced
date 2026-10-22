@@ -28,6 +28,10 @@
 #import <Foundation/Foundation.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 
+// YouTube ships its own ObjC class named `Reachability`; two images defining the same class
+// name leaves the runtime to pick one arbitrarily. Compile ours under a private name.
+#define Reachability YTPReachability
+
 //! Project version number for MacOSReachability.
 FOUNDATION_EXPORT double ReachabilityVersionNumber;
 

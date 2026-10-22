@@ -69,7 +69,15 @@ static NSString *accessGroupID() {
 + (NSString *)appName { return YT_NAME; }
 %end
 
+// ≤21.24.3
 %hook OGLPhenotypeFlagServiceImpl
+- (NSString *)bundleId { return YT_BUNDLE_ID; }
+%end
+
+// 21.41.5: the sign-in stack reads the bundle ID through this Swift service
+// ([[NSBundle mainBundle] bundleIdentifier] from Swift, which the NSBundle hook's
+// call-stack check below is not guaranteed to attribute to the main binary)
+%hook SSOBundleIdServiceImpl
 - (NSString *)bundleId { return YT_BUNDLE_ID; }
 %end
 

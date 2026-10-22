@@ -174,9 +174,8 @@ static MLAVPlayer *makeAVPlayer(id self, MLVideo *video, MLInnerTubePlayerConfig
     return player;
 }
 
-%hook MLPIPController
-
-- (void)activatePiPController {
+// Shared by MLPIPController (≤21.24.3) and MLPIPControllerImpl (21.41.5 rename)
+static void legacyActivatePiPController(MLPIPController *self) {
     if (isPictureInPictureActive(self)) return;
     AVPictureInPictureController *pip = [self valueForKey:@"_pictureInPictureController"];
     if (pip) return;
@@ -187,9 +186,31 @@ static MLAVPlayer *makeAVPlayer(id self, MLVideo *video, MLInnerTubePlayerConfig
     pip.delegate = self;
 }
 
-- (void)deactivatePiPController {
+static void legacyDeactivatePiPController(MLPIPController *self) {
     AVPictureInPictureController *pip = [self valueForKey:@"_pictureInPictureController"];
     [pip stopPictureInPicture];
+}
+
+%hook MLPIPController
+
+- (void)activatePiPController {
+    legacyActivatePiPController(self);
+}
+
+- (void)deactivatePiPController {
+    legacyDeactivatePiPController(self);
+}
+
+%end
+
+%hook MLPIPControllerImpl
+
+- (void)activatePiPController {
+    legacyActivatePiPController((MLPIPController *)self);
+}
+
+- (void)deactivatePiPController {
+    legacyDeactivatePiPController((MLPIPController *)self);
 }
 
 %end
@@ -334,7 +355,9 @@ static MLAVPlayer *makeAVPlayer(id self, MLVideo *video, MLInnerTubePlayerConfig
         %init(Compat);
         isLegacyVersion = YES;
     }
-    if (LegacyPiP()) {
+    // The Legacy group rebuilds the player through MLAVPlayer's 4-argument initializer, which
+    // 21.41.5 no longer has (unrecognized selector crash) — only install it where it exists.
+    if (LegacyPiP() && [%c(MLAVPlayer) instancesRespondToSelector:@selector(initWithVideo:playerConfig:stickySettings:externalPlaybackActive:)]) {
         %init(Legacy);
     }
     if (!IS_IOS_OR_NEWER(iOS_14_0) || IS_IOS_OR_NEWER(iOS_15_0))

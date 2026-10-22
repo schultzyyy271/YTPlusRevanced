@@ -8,7 +8,7 @@ FINALPACKAGE = 1
 
 # ── Version ───────────────────────────────────────────────────────────────────
 ifndef YOUTUBE_VERSION
-YOUTUBE_VERSION = 21.24.3
+YOUTUBE_VERSION = 21.41.5
 endif
 PACKAGE_VERSION = $(YOUTUBE_VERSION)
 

@@ -106,7 +106,8 @@
 
 // ── 7. YT policy / config objects ────────────────────────────────────────────
 @interface YTBackgroundabilityPolicy : NSObject
-@property (nonatomic, assign) BOOL playableInPiPByUserSettings;
+@property (nonatomic, assign) BOOL playableInPiPByUserSettings;           // ≤21.24.3
+- (BOOL)isPlayableInPictureInPictureByUserSettings;                         // 21.41.5 (YTBackgroundabilityPolicyImpl)
 - (void)addBackgroundabilityPolicyObserver:(id)observer;
 @end
 

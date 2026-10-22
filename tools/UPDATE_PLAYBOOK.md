@@ -1,6 +1,7 @@
 # YTPlusRevanced — YouTube Update Playbook
 
-Step-by-step to port the tweak to a new YouTube version, reproducing the 21.16.2 → 21.24.3 port.
+Step-by-step to port the tweak to a new YouTube version, reproducing the 21.16.2 → 21.24.3 and
+21.24.3 → 21.41.5 ports.
 Tools live in `tools/`. The core idea: **the binary is the source of truth** — every hook is a
 `(class, selector)` pair that either still binds to a real method or doesn't.
 
@@ -90,6 +91,44 @@ Typical breakage patterns:
 - **Whole subsystem went Swift** (e.g. Shorts action bar) → no per-button ObjC selectors; hook the
   ObjC surface (`layoutSubviews`) and match subviews by `accessibilityLabel` (needs the diagnostic
   build, below, to capture real labels).
+- **Class renamed with an `Impl` suffix** (21.41.5: `MLPIPController`, `YTGetDownloadActionCommandHandler`,
+  `YTAdsInnerTubeContextDecorator`) → `T.find("<old name>")` shows the `…Impl`; hook both names.
+- **Instance method became a class method elsewhere** (21.41.5: `makeContentModelForEntry:` moved to
+  `+[YTReelContentModel …]`). `T.audit` only indexes instance methods, so a selector that "exists
+  elsewhere" can still be dead on the hooked class — check `T.methods(cls, True)` for every
+  "inherited/elsewhere" entry that is not a UIKit override.
+- **UI became a server-driven ELM element** (21.41.5 Shorts header + action bar): the data lives in
+  `-[YTIElementRenderer elementData]` as raw protobuf that C++ renders, and many view models have no
+  ObjC class. Get real payloads with an InnerTube request as the iOS client with `?alt=proto` (JSON
+  for orientation, proto for field numbers), map field numbers via the `GPBExtensionDescription`
+  structs (`singletonName`, `extendedClass`, `messageClass`, `fieldNumber` at +40), and edit the bytes
+  (see the Shorts pruner in `YTPlus.x`). Test the C code off-device against the saved payloads.
+- **GPB extension accessors stripped** (21.41.5: `+[… innertubeCommand]`, `+[… updateShareSheetCommand]`
+  are now C functions) → look the extension up by field number with
+  `-[GPBMessage messageForFieldNumber:messageClass:]`. `GPBUnknownFieldSet`/`-unknownFields` were
+  replaced by `GPBUnknownFields` (`initFromMessage:`, `fields:`).
+- **Non-hook breakage**: an absent selector the tweak *calls* (not hooks) raises at runtime. Scan the
+  compiled sources' message sends, dot-property accesses, `%c()`/`NSClassFromString`, and
+  `valueForKey:` keys against `selectors.txt`, and make sure each removed one is behind
+  `respondsToSelector:`/`@try`/a nil check.
+- **Bound but never called** (21.41.5: 22 hooks, e.g. `videoZoomFreeZoomEnabled`,
+  `enableHideChipsInTheCommentsHeaderOnScrollIos`, `quietProgressBarColor`,
+  `cxClientEnableIosLocalNetworkPermissionUsingSockets`, `-[YTEngagementPanelContainerViewController removeEngagementPanel]`):
+  the method still exists, so `T.audit` says BINDS, but nothing sends it any more (config getters are
+  the usual case: YouTube keeps the generated getter and stops reading it). For each hooked selector,
+  list the callers (selref xrefs plus `objc_msgSend$<sel>` stub xrefs); zero callers and no UIKit/SDK
+  declaration means the feature is silently dead. Find who now reads the setting (decompile the old
+  caller's successor) and hook that instead, e.g. `isZoomEnabled`, `contentViewDidScrollWithOffset:`,
+  `-[YTPlayerBarController setPlayedProgressBarColor:]`, `cxClientEnableIosLocalNetworkPermissionPageDelayFix`.
+- **Selector exists, but not on that receiver** (21.41.5: `setActiveCaptionTrack:` →
+  `setActiveCaptionTrack:source:`, `playerResponse` → `contentPlayerResponse`,
+  `scrubUserEducationView` only on `YTDoubleTapToSeekController`, `playableInPiPByUserSettings` →
+  `isPlayableInPictureInPictureByUserSettings`, and `activeVideo` can be a `YTContainerVideoController` with no
+  `setVideoFormatConstraint:`). A global `selectors.txt` check misses these. Dump clang's AST
+  (`-Xclang -ast-dump=json`) for each source, take every ObjC message's static receiver class and
+  selector, and check the selector against that class's own and inherited methods in IDA.
+- **ObjC class-name collisions**: a tweak-bundled class with the same name as one in the app (21.41.5:
+  `Reachability`) makes the runtime pick one arbitrarily. Rename ours (`Utils/Reachability.h` `#define`).
 
 ## 5. Apply fixes
 Keep the old-signature hooks too (back-compat with older YouTube). Just ADD the new ones.

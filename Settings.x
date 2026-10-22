@@ -36,6 +36,15 @@ static NSString *GetCacheSize() {
     return [formatter stringFromByteCount:folderSize];
 }
 
+// iSponsorBlock reads ~/Documents/iSponsorBlock.plist at launch and reloads it on this Darwin
+// notification (its own settings screens post it after every write).
+static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
+    NSMutableDictionary *prefs = [NSMutableDictionary dictionaryWithContentsOfFile:plistPath] ?: [NSMutableDictionary dictionary];
+    prefs[key] = @(value);
+    [prefs writeToURL:[NSURL fileURLWithPath:plistPath isDirectory:NO] error:nil];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.galacticdev.isponsorblockprefs.changed"), NULL, NULL, YES);
+}
+
 // ─── Inject YTPlus section into settings ─────────────────────────────────────
 
 %hook YTAppSettingsPresentationData
@@ -147,7 +156,7 @@ static NSString *GetCacheSize() {
 - (YTSettingsSectionItem *)brokenSwitchWithTitle:(NSString *)title key:(NSString *)key {
     NSString *brokenTitle = [NSString stringWithFormat:@"%@ (N/A)", title];
     YTSettingsSectionItem *item = [%c(YTSettingsSectionItem) switchItemWithTitle:brokenTitle
-        titleDescription:@"⚠️ Not working on YouTube 21.16.2"
+        titleDescription:@"⚠️ This element no longer exists in current YouTube versions"
         accessibilityIdentifier:@"YTPlusBrokenItem"
         switchOn:NO
         switchBlock:^BOOL(YTSettingsCell *cell, BOOL enabled) {
@@ -203,8 +212,8 @@ static NSString *GetCacheSize() {
     Class item = %c(YTSettingsSectionItem);
 
     // ── 1. iSponsorBlock ──────────────────────────────────────────────────────
-    // iSponsorBlock stores prefs in ~/Documents/iSponsorBlock.plist.
-    // Writing to the same file makes changes picked up immediately by the dylib.
+    // iSponsorBlock stores prefs in ~/Documents/iSponsorBlock.plist; ISBSetPref writes it and posts the
+    // reload notification. "Enable iSponsorBlock" itself still needs a restart (its hooks install at launch).
     NSString *isbPlistPath = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject
                                stringByAppendingPathComponent:@"iSponsorBlock.plist"];
     YTSettingsSectionItem *iSB = [item itemWithTitle:@"iSponsorBlock"
@@ -221,9 +230,7 @@ static NSString *GetCacheSize() {
                     accessibilityIdentifier:@"YTPlusSectionItem"
                     switchOn:(p[@"enabled"] ? [p[@"enabled"] boolValue] : YES)
                     switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                        NSMutableDictionary *prefs = [NSMutableDictionary dictionaryWithContentsOfFile:isbPlistPath] ?: [NSMutableDictionary dictionary];
-                        prefs[@"enabled"] = @(enabled);
-                        [prefs writeToURL:[NSURL fileURLWithPath:isbPlistPath isDirectory:NO] error:nil];
+                        ISBSetPref(isbPlistPath, @"enabled", enabled);
                         return YES;
                     }
                     settingItemId:0],
@@ -232,9 +239,7 @@ static NSString *GetCacheSize() {
                     accessibilityIdentifier:@"YTPlusSectionItem"
                     switchOn:(p[@"showSkipNotice"] ? [p[@"showSkipNotice"] boolValue] : YES)
                     switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                        NSMutableDictionary *prefs = [NSMutableDictionary dictionaryWithContentsOfFile:isbPlistPath] ?: [NSMutableDictionary dictionary];
-                        prefs[@"showSkipNotice"] = @(enabled);
-                        [prefs writeToURL:[NSURL fileURLWithPath:isbPlistPath isDirectory:NO] error:nil];
+                        ISBSetPref(isbPlistPath, @"showSkipNotice", enabled);
                         return YES;
                     }
                     settingItemId:0],
@@ -243,9 +248,7 @@ static NSString *GetCacheSize() {
                     accessibilityIdentifier:@"YTPlusSectionItem"
                     switchOn:(p[@"showButtonsInPlayer"] ? [p[@"showButtonsInPlayer"] boolValue] : YES)
                     switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                        NSMutableDictionary *prefs = [NSMutableDictionary dictionaryWithContentsOfFile:isbPlistPath] ?: [NSMutableDictionary dictionary];
-                        prefs[@"showButtonsInPlayer"] = @(enabled);
-                        [prefs writeToURL:[NSURL fileURLWithPath:isbPlistPath isDirectory:NO] error:nil];
+                        ISBSetPref(isbPlistPath, @"showButtonsInPlayer", enabled);
                         return YES;
                     }
                     settingItemId:0],
@@ -254,9 +257,7 @@ static NSString *GetCacheSize() {
                     accessibilityIdentifier:@"YTPlusSectionItem"
                     switchOn:(p[@"enableSkipCountTracking"] ? [p[@"enableSkipCountTracking"] boolValue] : YES)
                     switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                        NSMutableDictionary *prefs = [NSMutableDictionary dictionaryWithContentsOfFile:isbPlistPath] ?: [NSMutableDictionary dictionary];
-                        prefs[@"enableSkipCountTracking"] = @(enabled);
-                        [prefs writeToURL:[NSURL fileURLWithPath:isbPlistPath isDirectory:NO] error:nil];
+                        ISBSetPref(isbPlistPath, @"enableSkipCountTracking", enabled);
                         return YES;
                     }
                     settingItemId:0],
@@ -265,9 +266,7 @@ static NSString *GetCacheSize() {
                     accessibilityIdentifier:@"YTPlusSectionItem"
                     switchOn:(p[@"skipAudioNotification"] ? [p[@"skipAudioNotification"] boolValue] : NO)
                     switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                        NSMutableDictionary *prefs = [NSMutableDictionary dictionaryWithContentsOfFile:isbPlistPath] ?: [NSMutableDictionary dictionary];
-                        prefs[@"skipAudioNotification"] = @(enabled);
-                        [prefs writeToURL:[NSURL fileURLWithPath:isbPlistPath isDirectory:NO] error:nil];
+                        ISBSetPref(isbPlistPath, @"skipAudioNotification", enabled);
                         return YES;
                     }
                     settingItemId:0],
@@ -939,10 +938,10 @@ static NSString *GetCacheSize() {
                 [self switchWithTitle:@"HideShortsCamera" key:@"hideShortsCamera"],
                 [self switchWithTitle:@"HideShortsMore" key:@"hideShortsMore"],
                 [self switchWithTitle:@"HideShortsSubscriptions" key:@"hideShortsSubscriptions"],
-                [self brokenSwitchWithTitle:@"HideShortsLike ⚠️" key:@"hideShortsLike"],
-                [self brokenSwitchWithTitle:@"HideShortsDislike ⚠️" key:@"hideShortsDislike"],
-                [self brokenSwitchWithTitle:@"HideShortsComments ⚠️" key:@"hideShortsComments"],
-                [self brokenSwitchWithTitle:@"HideShortsRemix ⚠️" key:@"hideShortsRemix"],
+                [self switchWithTitle:@"HideShortsLike" key:@"hideShortsLike"],
+                [self switchWithTitle:@"HideShortsDislike" key:@"hideShortsDislike"],
+                [self switchWithTitle:@"HideShortsComments" key:@"hideShortsComments"],
+                [self switchWithTitle:@"HideShortsRemix" key:@"hideShortsRemix"],
                 [self switchWithTitle:@"HideShortsShare" key:@"hideShortsShare"],
                 [self brokenSwitchWithTitle:@"HideShortsAvatars ⚠️" key:@"hideShortsAvatars"],
                 [self switchWithTitle:@"HideShortsThanks" key:@"hideShortsThanks"],
@@ -1254,8 +1253,6 @@ static NSString *GetCacheSize() {
         detailTextBlock:^NSString *{ return @(OS_STRINGIFY(TWEAK_VERSION)); }
         selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger arg1) {
             NSArray *rows = @[
-                [self switchWithTitle:@"Advanced" key:@"advancedMode"],
-
                 [item itemWithTitle:LOC(@"ResetSettings") titleDescription:nil
                     accessibilityIdentifier:@"YTPlusSectionItem"
                     detailTextBlock:nil

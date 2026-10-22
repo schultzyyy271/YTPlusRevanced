@@ -137,7 +137,9 @@ NSString *getCompactQualityLabel(MLFormat *format) {
     initYTVideoOverlay(TweakKey, @{
         AccessibilityLabelKey: @"Quality",
         SelectorKey: @"didPressYouQuality:",
-        AsTextKey: @YES
+        AsTextKey: @YES,
+        // YTPlus settings store the on/off switch under @"YouQuality" (Settings.x)
+        ToggleKey: @"YouQuality"
     });
     %init(Video);
     %init(Top);
