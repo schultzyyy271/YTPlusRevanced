@@ -106,6 +106,9 @@ $(TWEAK_NAME)_CFLAGS = \
 	-ITweaks/YTweaks \
 	-ITweaks/iSponsorBlock \
 	-ITweaks/iSponsorBlock/Headers
+# Only the .xm files see CCFLAGS. The Linux toolchain's libc++ can't be built as a clang module
+# against the iOS 16.5 SDK, so those files use plain includes.
+$(TWEAK_NAME)_CCFLAGS = -fno-modules
 $(TWEAK_NAME)_LDFLAGS = -Wl,-undefined,dynamic_lookup -Wl,-no_implicit_dylibs
 
 # ── iSponsorBlock is now compiled inline — no dylib injection needed ───────────

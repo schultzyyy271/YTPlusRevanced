@@ -32,7 +32,10 @@ env:
 jobs:
   build:
     name: Build deb (${{ inputs.scheme || 'rootless' }}, ${{ matrix.diag && 'diag' || 'release' }})
-    runs-on: macos-15
+    # Linux, not macOS: since November 2026 GitHub's macOS runners are often unavailable and
+    # jobs are cancelled after 15 minutes without starting. 24.04 is pinned because the iOS
+    # toolchain below is known to work on it.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -51,10 +54,13 @@ jobs:
       - name: Install Theos
         run: |
           # Install dependencies
-          brew install ldid xz
+          sudo apt-get update
+          sudo apt-get install -y build-essential fakeroot rsync curl perl zip xz-utils libtinfo6 libplist-utils
 
           # Clone Theos directly (skip the install script's SDK download)
-          git clone --recursive https://github.com/theos/theos.git $THEOS
+          git clone --quiet https://github.com/theos/theos.git "$THEOS"
+          git -C "$THEOS" checkout --quiet 9bc73406cf80b711ef4d02c15ff1dedc4478a275
+          git -C "$THEOS" submodule --quiet update --init --recursive
 
           # Pin Logos: Theos' current Logos (777925d, "multi-line block arguments in %orig")
           # replaces everything from %orig to the end of the line, so one-line hooks such as
@@ -63,29 +69,25 @@ jobs:
           git -C "$THEOS/vendor/logos" fetch --quiet origin a62370066a97e36d59b200a9fa10c5091f5e8972 || true
           git -C "$THEOS/vendor/logos" checkout --quiet a62370066a97e36d59b200a9fa10c5091f5e8972
 
+          # iOS compiler, linker and ldid for Linux (Theos' own toolchain build)
+          mkdir -p "$THEOS/toolchain"
+          curl -fsSL --retry 3 -o /tmp/toolchain.tar.xz \
+            https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz
+          tar -xJf /tmp/toolchain.tar.xz -C "$THEOS/toolchain"
+          "$THEOS/toolchain/linux/iphone/bin/clang" --version
+
       # ── 3. iOS SDK ─────────────────────────────────────────────────────────
-      - name: Fetch iOS SDKs
+      - name: Fetch iOS SDK
         run: |
+          git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/theos/sdks.git /tmp/sdks
+          git -C /tmp/sdks sparse-checkout set --no-cone iPhoneOS16.5.sdk
+          git -C /tmp/sdks checkout --quiet
           mkdir -p "$THEOS/sdks"
+          mv /tmp/sdks/iPhoneOS16.5.sdk "$THEOS/sdks/"
 
-          # Try multiple SDK sources in case one fails
-          SDK_URLS=(
-            "https://github.com/theos/sdks/archive/master.tar.gz"
-            "https://github.com/nicklama/theos-sdks/archive/master.tar.gz"
-          )
-
-          for url in "${SDK_URLS[@]}"; do
-            echo "Trying: $url"
-            if curl -fsSL "$url" | tar xz --strip-components=1 -C "$THEOS/sdks" 2>/dev/null; then
-              echo "✓ SDKs downloaded successfully"
-              break
-            else
-              echo "✗ Failed, trying next..."
-            fi
-          done
-
-          echo "Available SDKs:"
-          ls "$THEOS/sdks"
+          # The toolchain has its own libc++ headers. With the SDK's copy on the search path too,
+          # every .xm file fails ("redefinition of module 'std'", theos/sdks#50).
+          rm -rf "$THEOS/sdks/iPhoneOS16.5.sdk/usr/include/c++"
 
       # ── 4. Build ───────────────────────────────────────────────────────────
       - name: Build deb
@@ -113,7 +115,7 @@ jobs:
           fi
           echo "Package: $DEB ($(du -h "$DEB" | cut -f1))"
 
-          # Extract deb to inspect contents (dpkg-deb not available on macOS)
+          # Extract deb to inspect contents
           mkdir -p /tmp/deb-inspect
           cd /tmp/deb-inspect
           ar -x "$GITHUB_WORKSPACE/$DEB"
