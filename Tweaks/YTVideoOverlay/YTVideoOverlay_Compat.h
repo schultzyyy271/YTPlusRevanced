@@ -53,6 +53,11 @@
 @end
 #endif
 
+// ── YTEnterExitFullscreenButtonView ─────────────────────────────────────────
+@interface YTEnterExitFullscreenButtonView : UIView
+- (YTQTMButton *)enterExitFullscreenButton;
+@end
+
 // ── YTInlinePlayerBarContainerView ──────────────────────────────────────────
 #ifndef YTInlinePlayerBarContainerView_DEFINED
 #define YTInlinePlayerBarContainerView_DEFINED
@@ -62,7 +67,11 @@
 - (UIView *)multiFeedElementView;
 - (YTQTMButton *)enterFullscreenButton;
 - (YTQTMButton *)exitFullscreenButton;
+- (YTEnterExitFullscreenButtonView *)enterExitFullscreenButton;
 - (UIView *)peekableView;
+- (UIView *)currentTimeTitleView;
+- (UIView *)currentTimeTitleLabel;
+- (UIView *)tappableChevronIconView;
 @end
 #endif
 

@@ -1,7 +1,7 @@
 # YTPlusRevanced — YouTube Update Playbook
 
-Step-by-step to port the tweak to a new YouTube version, reproducing the 21.16.2 → 21.24.3 and
-21.24.3 → 21.41.5 ports.
+Step-by-step to port the tweak to a new YouTube version, reproducing the 21.16.2 → 21.24.3,
+21.24.3 → 21.41.5 and 21.41.5 → 21.51.1 ports.
 Tools live in `tools/`. The core idea: **the binary is the source of truth** — every hook is a
 `(class, selector)` pair that either still binds to a real method or doesn't.
 
@@ -127,6 +127,24 @@ Typical breakage patterns:
   `setVideoFormatConstraint:`). A global `selectors.txt` check misses these. Dump clang's AST
   (`-Xclang -ast-dump=json`) for each source, take every ObjC message's static receiver class and
   selector, and check the selector against that class's own and inherited methods in IDA.
+- **Protobuf field removed** (21.51.1: `YTIHamplayerConfig.streamFilter`): GPB accessors are `@dynamic`,
+  so they are missing from the method lists in every version. Compare the classes' property lists
+  between the old and new binary instead, and guard the access with `respondsToSelector:`.
+- **Config classes split** (`YTColdConfig<Area>Impl` / `YTHotConfig<Area>Impl`, 42 in 21.41.5, 66 in
+  21.51.1): the old getter stays on `YTColdConfig`/`YTHotConfig` under its prefixed name while callers move to
+  the unprefixed getter on the split class (`iosPlayerClientSharedConfigFoo` → `foo`). Count callers of both.
+- **Hooked setter gains new callers** (21.51.1: `setVisibleSections:`): check that an override that
+  ignores its argument is still right for them.
+- **Whole feature moved to a parallel class by a server flag** (Shorts: `YTShortsPlayerViewController` →
+  `YTReelContainerViewController` when `immersiveWatchClientGlobalConfigIosEnableIwfShorts` is on; player overlay:
+  `…IosOverlayRefactorMilestone3`): every hook still binds and still has callers, yet none of them run.
+  Decompile the factory that creates each hooked view controller and check which flags pick another class.
+  Fetch the live values from `youtubei/v1/config` as the iOS client.
+- **Forced return values**: a getter hook that returns a constant when its toggle is off changes stock
+  behaviour. The off branch must be `%orig`.
+- **Returning nil from a factory**: check what the caller does with nil (`createAdsPlaybackCoordinator`: playback
+  error when the response lists ads). Prefer YouTube's own no-op class if one exists.
+- **Bundled enums**: check them against the consumer in the binary (`YTLikeStatus` is Like 0, Dislike 1, none 2).
 - **ObjC class-name collisions**: a tweak-bundled class with the same name as one in the app (21.41.5:
   `Reachability`) makes the runtime pick one arbitrarily. Rename ours (`Utils/Reachability.h` `#define`).
 
@@ -147,7 +165,8 @@ conflict — hook composition is identical across dylibs; coordinating `%orig` i
 README "Architecture" section.)
 
 ## 6. Bump version metadata
-`Makefile` (`YOUTUBE_VERSION`), `control` (`Version:`), `README.md`, `.github/workflows/build.yml`.
+`Makefile` (`YOUTUBE_VERSION`), `control` (`Version:`), `README.md`, `.github/workflows/build.yml`,
+`build-rel.sh`, `build-diag.sh`.
 
 ## 7. Build
 **Cloud (no local setup):** push to GitHub → Actions builds both release + DIAG `.deb`s (matrix).

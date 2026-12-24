@@ -13,6 +13,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (BOOL)nodeContainsBlockedVideo:(id)node;
 
+// First inline player node at or below `node`
++ (nullable id)playerNodeInNode:(id)node;
+// Channel name from the "Channel · views · age" line of a feed cell
++ (nullable NSString *)channelNameInNode:(id)node;
 + (UIImage *)createBlockChannelIconWithSize:(CGSize)size;
 + (UIImage *)createBlockVideoIconWithSize:(CGSize)size;
 

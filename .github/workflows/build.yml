@@ -10,7 +10,7 @@ on:
       youtube_version:
         description: 'YouTube version to target'
         required: false
-        default: '21.41.5'
+        default: '21.51.1'
       scheme:
         description: 'Package scheme'
         type: choice
@@ -26,7 +26,7 @@ on:
 
 env:
   THEOS: ${{ github.workspace }}/theos
-  YOUTUBE_VERSION: ${{ inputs.youtube_version || '21.41.5' }}
+  YOUTUBE_VERSION: ${{ inputs.youtube_version || '21.51.1' }}
   SCHEME: ${{ inputs.scheme || 'rootless' }}
 
 jobs:
@@ -133,6 +133,9 @@ jobs:
           echo ""
           echo "── Bundles found ──"
           grep "\.bundle" /tmp/deb-files.txt || echo "(none)"
+          for b in YouTubePlusRevanced iSponsorBlock YTVideoOverlay RYD YTUHD YouPiP DontEatMyContent YouQuality YTWKS YouGroupSettings; do
+            grep -q "/Library/Application Support/$b.bundle/" /tmp/deb-files.txt || { echo "::error::$b.bundle missing from deb"; exit 1; }
+          done
 
       # ── 6. Upload artifact ─────────────────────────────────────────────────
       - name: Collect deb
@@ -188,5 +191,5 @@ jobs:
           draft: false
           prerelease: false
         env:
-          YOUTUBE_VERSION: ${{ inputs.youtube_version || '21.41.5' }}
+          YOUTUBE_VERSION: ${{ inputs.youtube_version || '21.51.1' }}
           SCHEME: ${{ inputs.scheme || 'rootless' }}

@@ -37,10 +37,6 @@ extern "C" {
     BOOL UseVP9();
     BOOL AllVP9();
     BOOL DisableServerABR();
-    int DecodeThreads();
-    BOOL SkipLoopFilter();
-    BOOL LoopFilterOptimization();
-    BOOL RowThreading();
 }
 
 // Remove any <= 1080p VP9 formats if AllVP9 is disabled
@@ -61,6 +57,9 @@ static void hookFormatsBase(YTIHamplayerConfig *config) {
         config.videoAbrConfig.preferSoftwareHdrOverHardwareSdr = YES;
     if ([config respondsToSelector:@selector(setDisableResolveOverlappingQualitiesByCodec:)])
         config.disableResolveOverlappingQualitiesByCodec = NO;
+    // 21.51.1 removed streamFilter. HAM's software codec limits are now a constant 0 (= drop), but the
+    // filter asks SupportsCodec first, and the hook below already answers YES for AV1.
+    if (![config respondsToSelector:@selector(streamFilter)]) return;
     YTIHamplayerStreamFilter *filter = config.streamFilter;
     filter.enableVideoCodecSplicing = YES;
     filter.av1.maxArea = MAX_PIXELS;
@@ -120,10 +119,6 @@ static void hookFormats(MLABRPolicy *self) {
     return DisableServerABR() ? YES : %orig;
 }
 
-- (BOOL)iosPlayerClientSharedConfigPostponeCabrPreferredFormatFiltering {
-    return YES;
-}
-
 - (BOOL)iosPlayerClientSharedConfigHamplayerPrepareVideoDecoderForAvsbdl {
     return YES;
 }
@@ -174,7 +169,8 @@ static void hookFormats(MLABRPolicy *self) {
 
 %end
 
-BOOL overrideSupportsCodec = NO;
+// Per thread: only the decoder factory call in progress may see the override
+static __thread BOOL overrideSupportsCodec = NO;
 
 %hook MLVideoDecoderFactory
 
@@ -249,7 +245,10 @@ BOOL (*SupportsCodec)(CMVideoCodecType codec, BOOL arg2) = NULL;
 %hookf(BOOL, SupportsCodec, CMVideoCodecType codec, BOOL arg2) {
     if (codec == kCMVideoCodecType_VP9 && !hasSoftwareVP9)
         return %orig;
-    if (overrideSupportsCodec && (codec == kCMVideoCodecType_VP9 || codec == kCMVideoCodecType_AV1)) {
+    // The factory uses the hardware AV1 decoder on YES and dav1d on NO, so give it the real answer
+    if (codec == kCMVideoCodecType_AV1 && overrideSupportsCodec)
+        return %orig;
+    if (codec == kCMVideoCodecType_VP9 && overrideSupportsCodec) {
         HBLogDebug(@"YTUHD - SupportsCodec called for codec: %d, returning NO", codec);
         return NO;
     }
@@ -295,9 +294,6 @@ BOOL (*SupportsCodec)(CMVideoCodecType codec, BOOL arg2) = NULL;
 %end
 
 %ctor {
-    [[NSUserDefaults standardUserDefaults] registerDefaults:@{
-        DecodeThreadsKey: @2
-    }];
     if (!UseVP9()) return;
     %init;
     uint8_t pattern1[] = {

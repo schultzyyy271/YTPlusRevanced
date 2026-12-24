@@ -102,6 +102,31 @@
     }
 }
 
++ (id)playerNodeInNode:(id)node {
+    if ([node isKindOfClass:NSClassFromString(@"YTInlinePlaybackPlayerNode")]) return node;
+    if (![node respondsToSelector:@selector(subnodes)]) return nil;
+    for (id subnode in [node subnodes]) {
+        id found = [self playerNodeInNode:subnode];
+        if (found) return found;
+    }
+    return nil;
+}
+
++ (NSString *)channelNameInNode:(id)node {
+    if ([node isKindOfClass:NSClassFromString(@"ASTextNode")]) {
+        NSString *text = ((ASTextNode *)node).attributedText.string;
+        NSRange separator = [text rangeOfString:@" · "];
+        if (separator.location != NSNotFound && separator.location > 0) return [text substringToIndex:separator.location];
+        return nil;
+    }
+    if (![node respondsToSelector:@selector(subnodes)]) return nil;
+    for (id subnode in [node subnodes]) {
+        NSString *name = [self channelNameInNode:subnode];
+        if (name) return name;
+    }
+    return nil;
+}
+
 + (BOOL)nodeContainsBlockedVideo:(id)node {
     BOOL isEnabled = [[NSUserDefaults standardUserDefaults] objectForKey:@"GonerinoEnabled"] == nil ? 
                     NO : [[NSUserDefaults standardUserDefaults] boolForKey:@"GonerinoEnabled"];

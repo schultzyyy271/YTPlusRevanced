@@ -111,6 +111,14 @@ NSString *getCompactQualityLabel(MLFormat *format) {
     return self;
 }
 
+// 21.51.1: init → initWithParentResponder:
+- (id)initWithParentResponder:(id)parentResponder {
+    self = %orig;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateYouQualityButton:) name:YouQualityUpdateNotification object:nil];
+    setButtonStyle(self.overlayButtons[TweakKey]);
+    return self;
+}
+
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self name:YouQualityUpdateNotification object:nil];
     setButtonStyle(self.overlayButtons[TweakKey]);

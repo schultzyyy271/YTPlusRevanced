@@ -5,8 +5,8 @@ A flexible enhancer for YouTube on iOS, featuring over a hundred customizable op
 
 | | |
 |---|---|
-| **Latest confirmed** | 21.41.5 (hooks audited against the binary; device test pending) |
-| **Date ported** | October 22, 2026 |
+| **Latest confirmed** | 21.51.1 (hooks audited against the binary; device test pending) |
+| **Date ported** | December 24, 2026 |
 | **YouTube Plus Revanced version** | beta6 |
 
 ---
@@ -14,16 +14,26 @@ A flexible enhancer for YouTube on iOS, featuring over a hundred customizable op
 ## Main Features
 
 * Ad blocking (video ads, banner ads, interstitials, promossheet ads)
-* Download videos, audio (including audio track selection), thumbnails, posts, and profile pictures
+* Save captions, thumbnails, posts, and profile pictures (video and audio downloads: see the limitation below)
 * Copy video, comment, and post information
-* Interface customization: Remove feed elements, reorder tabs, enable OLED mode, and use Shorts-only mode
-* Player settings: Gestures, default quality, preferred audio track, auto-speed, auto-fullscreen
-* Shorts controls: Stop doom scrolling, open shorts as regular videos, hide shorts elements, shorts progress bar
-* Save, Load and Restore settings. Clear cache once or automatically on app startup
+* Interface customization: Remove feed elements, hide or add tabs, and use Shorts-only mode
+* Player settings: Gestures, default quality, auto-speed, auto-fullscreen
+* Shorts controls: Open shorts as regular videos, hide shorts elements, shorts progress bar
+* Export, import and reset settings. Clear cache once or automatically on app startup
 * Built-in SponsorBlock
 * And much, much more
 
 > YouTube Plus preferences can be found in the YouTube Settings
+
+### Video and audio downloads do not work on recent versions
+
+YouTube's servers no longer send per-format file links to app versions from 21.30 or so onwards, only a
+streaming endpoint. The download manager needs those links, so **Download video** and **Download audio**
+report "YouTube sends no download links to this app version". Captions, thumbnails and copying video
+information still work.
+
+If you have YouTube Premium, turn off **Download manager** (Player settings) to get YouTube's own
+offline downloads back.
 
 ---
 
@@ -37,13 +47,39 @@ A flexible enhancer for YouTube on iOS, featuring over a hundred customizable op
 | **YouQuality** | [PoomSmart](https://github.com/PoomSmart) | Video quality picker directly in the video overlay |
 | **YTVideoOverlay** | [PoomSmart](https://github.com/PoomSmart) | Player overlay button registry (used by YouPiP/YouQuality) |
 | **DontEatMyContent** | [PoomSmart](https://github.com/PoomSmart) | Prevents notch/Dynamic Island from covering video content |
-| **Gonerino** | [castdrian](https://github.com/castdrian) | Block channels and videos by keyword |
-| **VolumeBoostYT** | [VasirakCalgux](https://github.com/VasirakCalgux) | Volume boost beyond 100% |
-| **YTweaks** | [PoomSmart](https://github.com/PoomSmart) | Dark mode, force fullscreen, hide AI summaries, virtual bezel |
+| **Gonerino** | [castdrian](https://github.com/castdrian) | Block channels, videos and keywords in feeds |
+| **YTweaks** | [PoomSmart](https://github.com/PoomSmart) | Night-mode dimming, force fullscreen, hide AI summaries, virtual bezel |
 | **YouGroupSettings** | [PoomSmart](https://github.com/PoomSmart) | Settings grouping |
-| **iSponsorBlock** | [Galactic-Dev](https://github.com/Galactic-Dev) | Auto-skip sponsored segments (separate dylib) |
+| **iSponsorBlock** | [Galactic-Dev](https://github.com/Galactic-Dev) | Auto-skip sponsored segments |
 
 ---
+
+## YouTube 21.51.1 port
+
+Every hook, called selector and KVC key was compared between the 21.41.5 and 21.51.1 binaries.
+
+| Feature | 21.51.1 change | Fix |
+|---|---|---|
+| Video overlay buttons (YouPiP, YouQuality) — **crash** | `YTInlinePlayerBarContainerView` lost `enter/exitFullscreenButton`, `rightIcons` and `init` | Buttons are created in `initWithParentResponder:` and placed next to `enterExitFullscreenButton` |
+| YTUHD — **crash** | `YTIHamplayerConfig.streamFilter` removed | Only used where it exists |
+| iSponsorBlock modified time, `videoEndTime` — **crash** | `durationLabel` moved from the player bar to `WatchTimestampView` | Appended in `-[WatchTimestampView setDuration:isOffsetFromLive:]` |
+| `noAds` (context decorator) | `decorateContext:` → `decorateContext:serviceType:`; account-scoped class → `…Impl` | Hooks the new signature on both classes |
+| Interstitial promos | `YTInterstitialPromoViewController` → `…Impl` | Hooks both names |
+| `noSearchHistory`, `noVoiceSearchButton` | `YTSearchViewController`, `YTPersonalizedSuggestionsCacheProvider` → `…Impl` | Hooks both names |
+| `hideShortsSubscriptions` | `YTReelPausedStateCarouselView` → `YTReelAccessoryView` | Hooks both names |
+| `noRelatedWatchNexts` | The player overlay now shows description/teaser panels through the same class | Those two panels are left alone |
+| YouPiP | PiP can be refused by default through a server flag | Flag forced off |
+| `playlistOldMinibar` | ⚠️ The old minibar layout is gone from the app | None — the toggle only works up to 21.41.5 |
+| All Shorts features | The server switches Shorts to a new container that bypasses the hooked classes | That container is turned off, which brings back the classic one |
+| `hideShortsSearch`, `hideShortsMore` | The Shorts top bar is one ELM element | Removed at the protobuf level like the action bar |
+| `hideShortsLogo`, `hideShortsCamera` | ⚠️ Neither exists in the Shorts top bar any more | Shown as N/A |
+| Tab bar toggles on iOS 26.1+ | The floating tab bar is a separate class | Hooks both |
+| `noAds` | Videos whose response still listed ads failed to play, and a Shorts refresh could crash | Uses YouTube's own no-op ads coordinator; ads are filtered from a copy |
+| `dontSnapToChapter`, `premiumYTLogo` | The hooked methods no longer take effect | Hook the current player bar and logo controller |
+| DontEatMyContent | The video view is created later than the hook ran, so nothing happened | Set up once the video is active |
+| iSponsorBlock seek-bar colours | The bar views the markers were placed on are gone | Placed on the bar's own frame |
+| Gonerino | Blocking could crash the feed; keywords had no UI | Entries are removed from the feed's model; keyword, channel and video lists are in settings |
+| Return YouTube Dislike | Submitted votes were wrong (a dislike was sent as a like, a like as no vote) | Uses YouTube's status values |
 
 ## YouTube 21.41.5 port
 
@@ -58,7 +94,7 @@ Every hook was re-audited against the 21.41.5 binary (IDA). What changed and how
 | `shortsOnlyMode` | `showPivotBar` moved to `YTAppViewControllerImpl` | Hooks both |
 | `redProgressBar` | buffered colour moved to `YTPlayerBarSegmentView` | Hooks both |
 | Native share | GPB extension accessors became stripped C functions; `GPBUnknownFieldSet` replaced by `GPBUnknownFields` | Looks extensions up by field number via `-[GPBMessage messageForFieldNumber:messageClass:]`; parses with either protobuf API |
-| YTUHD | libvpx (software VP9) removed — VP9 with `SupportsCodec`=NO now fails with HAM error 2103; `SupportsCodec` gained a 2nd argument | VP9 gets the real hardware answer when no software decoder exists (AV1 still forced to dav1d); pattern lookup no longer needs `libundirect.dylib` |
+| YTUHD | libvpx (software VP9) removed — VP9 with `SupportsCodec`=NO now fails with HAM error 2103; `SupportsCodec` gained a 2nd argument | VP9 gets the real hardware answer when no software decoder exists (AV1 uses hardware where available, else dav1d); pattern lookup no longer needs `libundirect.dylib` |
 | Shorts header (`hideShortsChannelName`, `Description`, `AudioTrack`, `Source`, `Thanks`, `PromoCards`) | `YTReelWatchHeaderView` setters removed; the header is one ELM element rendered in C++ | Items are removed from the overlay's ELM element (protobuf wire level) before it renders |
 | Shorts action bar (`hideShortsLike`, `Dislike`, `Comments`, `Share`, `Remix`) | Same ELM element; buttons carry stable `id.reel_*_button` IDs | Removed at the protobuf level — locale-independent, no longer ⚠️. `hideShortsShare` had no implementation before |
 | Sideloading | `OGLPhenotypeFlagServiceImpl` removed | Also spoofs `-[SSOBundleIdServiceImpl bundleId]` |
@@ -106,7 +142,7 @@ python3 VERIFY_FIX.py .theos/obj/YouTubePlusRevanced.dylib
 
 ## Sideloading
 
-Use [Sideloadly](https://sideloadly.io) to inject the dylibs and bundles into a decrypted YouTube 21.41.5 IPA. The `.deb` contains:
+Use [Sideloadly](https://sideloadly.io) to inject the dylibs and bundles into a decrypted YouTube 21.51.1 IPA. The `.deb` contains:
 
 * `YouTubePlusRevanced.dylib` + `.plist` — main tweak
 * `YouTubePlusRevanced.bundle` — localization and assets

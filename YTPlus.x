@@ -110,6 +110,8 @@ static void YTPlusShowDownloadMgr(YTPlayerViewController *player, UIViewControll
 void YTPlusConfigureDownloadBtn(_ASDisplayView *view);
 static UIViewController *YTPlusPresenter(UIView *sender, YTPlayerViewController *player);
 static YTPlayerViewController *YTPlusPlayerFromVC(UIViewController *vc);
+static NSString *YTPlusVideoID(YTPlayerViewController *player);
+static void YTPlusSendToast(NSString *message, id responder);
 
 // Private API category for view controller lookup
 @interface UIView (YTPlusPrivate)
@@ -208,17 +210,17 @@ static void openVideoAsRegular(NSString *videoID, UIView *sourceView, id firstRe
 // ─── Background Playback (YouTube-X) ─────────────────────────────────────────
 
 %hook YTIPlayabilityStatus
-- (BOOL)isPlayableInBackground { return ytpBool(@"backgroundPlayback") ? YES : NO; }
+- (BOOL)isPlayableInBackground { return ytpBool(@"backgroundPlayback") ? YES : %orig; }
 %end
 
 %hook MLVideo
-- (BOOL)playableInBackground { return ytpBool(@"backgroundPlayback") ? YES : NO; }
+- (BOOL)playableInBackground { return ytpBool(@"backgroundPlayback") ? YES : %orig; }
 %end
 
 // ─── Disable Ads ──────────────────────────────────────────────────────────────
 
 %hook YTIPlayerResponse
-- (BOOL)isMonetized { return ytpBool(@"noAds") ? NO : YES; }
+- (BOOL)isMonetized { return ytpBool(@"noAds") ? NO : %orig; }
 // adSlotsArray removed in 21.16.2
 %end
 
@@ -243,6 +245,15 @@ static void openVideoAsRegular(NSString *videoID, UIView *sourceView, id firstRe
 
 %hook YTAccountScopedAdsInnerTubeContextDecorator
 - (void)decorateContext:(id)context { if (!ytpBool(@"noAds")) %orig; }
+%end
+
+// 21.51.1: decorateContext: gained serviceType:, and the account-scoped class got the …Impl suffix too
+%hook YTAdsInnerTubeContextDecoratorImpl
+- (void)decorateContext:(id)context serviceType:(NSInteger)serviceType { if (!ytpBool(@"noAds")) %orig; }
+%end
+
+%hook YTAccountScopedAdsInnerTubeContextDecoratorImpl
+- (void)decorateContext:(id)context serviceType:(NSInteger)serviceType { if (!ytpBool(@"noAds")) %orig; }
 %end
 
 // Matches the creator shop / "Products in this video" / merch shelf across the
@@ -509,13 +520,14 @@ static BOOL YTPlusIsAdReel(id model) {
     id model = %orig;
     return (ytpBool(@"noAds") && YTPlusIsAdReel(model)) ? nil : model;
 }
-- (void)setReels:(NSMutableOrderedSet *)reels {
-    if (ytpBool(@"noAds")) {
-        [reels removeObjectsAtIndexes:[reels indexesOfObjectsPassingTest:^BOOL(id obj, NSUInteger idx, BOOL *stop) {
-            return YTPlusIsAdReel(obj);
-        }]];
-    }
-    %orig;
+// Soft refreshes pass an immutable set, so filter a copy (the original copies its argument too)
+- (void)setReels:(NSOrderedSet *)reels {
+    if (!ytpBool(@"noAds")) return %orig;
+    NSMutableOrderedSet *kept = [reels mutableCopy];
+    [kept removeObjectsAtIndexes:[kept indexesOfObjectsPassingTest:^BOOL(id obj, NSUInteger idx, BOOL *stop) {
+        return YTPlusIsAdReel(obj);
+    }]];
+    %orig(kept);
 }
 %end
 
@@ -528,9 +540,14 @@ static BOOL YTPlusIsAdReel(id model) {
 }
 %end
 
-// Level 8: Kill the ads playback coordinator entirely
-%hook YTLocalPlaybackController
-- (id)createAdsPlaybackCoordinator { return ytpBool(@"noAds") ? nil : %orig; }
+// Level 8: Swap in YouTube's own no-op ads coordinator. Returning nil instead fails playback with
+// an error whenever the player response still lists ads (-[YTLocalPlaybackController initializePlayback]).
+%hook YTRealAdsPlayerServices
+- (id)adsPlaybackCoordinatorWithOverlayManager:(id)manager delegate:(id)delegate parentResponder:(id)responder contentPlayerResponse:(id)response {
+    Class noOp = ytpBool(@"noAds") ? %c(YTNoOpAdsPlaybackCoordinator) : nil;
+    if (![noOp instancesRespondToSelector:@selector(initWithServiceRegistryScope:delegate:)]) return %orig;
+    return [[noOp alloc] initWithServiceRegistryScope:[self valueForKey:@"_serviceRegistryScope"] delegate:delegate];
+}
 %end
 
 // ─── No Premium Promos (NOYTPremium) ─────────────────────────────────────────
@@ -707,6 +724,12 @@ static BOOL YTPlusIsAdReel(id model) {
 - (void)showInterstitialPromo:(id)arg1 interstitialParentResponder:(id)arg2 {}
 %end
 
+// 21.51.1 rename
+%hook YTInterstitialPromoViewControllerImpl
+- (void)showInterstitialPromo:(id)arg1 enableClientImpressionThrottling:(BOOL)arg2 interstitialParentResponder:(id)arg3 {}
+- (void)showInterstitialPromo:(id)arg1 interstitialParentResponder:(id)arg2 {}
+%end
+
 %hook YTUserDefaults
 - (BOOL)enablePromoDebugToast { return NO; }
 - (BOOL)isPromoForced { return NO; }
@@ -724,7 +747,7 @@ static BOOL YTPlusIsAdReel(id model) {
 // ─── Cast / Navbar Buttons ────────────────────────────────────────────────────
 
 %hook MDXPlaybackRouteButtonController
-- (BOOL)isPersistentCastIconEnabled { return ytpBool(@"noCast") ? NO : YES; }
+- (BOOL)isPersistentCastIconEnabled { return ytpBool(@"noCast") ? NO : %orig; }
 - (void)updateRouteButton:(id)arg1 { if (!ytpBool(@"noCast")) %orig; }
 - (void)updateAllRouteButtons { if (!ytpBool(@"noCast")) %orig; }
 %end
@@ -755,12 +778,28 @@ static BOOL YTPlusIsAdReel(id model) {
 - (id)activeCache { return ytpBool(@"noSearchHistory") ? nil : %orig; }
 %end
 
+// 21.51.1 renames
+%hook YTSearchViewControllerImpl
+- (void)viewDidLoad {
+    %orig;
+    if (ytpBool(@"noVoiceSearchButton")) [self setValue:@(NO) forKey:@"_isVoiceSearchAllowed"];
+}
+- (void)setSuggestions:(id)arg1 { if (!ytpBool(@"noSearchHistory")) %orig; }
+%end
+
+%hook YTPersonalizedSuggestionsCacheProviderImpl
+- (id)activeCache { return ytpBool(@"noSearchHistory") ? nil : %orig; }
+%end
+
 // ─── Remove Related Videos Section Under Player ───────────────────────────────
 
 %hook YTWatchNextResultsViewController
+// 0/4 = related feed only, 1 = everything but the related feed, 2 = description, 3 = teasers, 5 = all.
+// 2 and 3 carry no related videos; since 21.51.1 the player overlay's metapanel uses them, and
+// forcing those to 1 would put the whole metadata panel inside the player.
 - (void)setVisibleSections:(NSInteger)arg1 {
-    arg1 = ytpBool(@"noRelatedWatchNexts") ? 1 : arg1;
-    %orig(arg1);
+    BOOL showsRelated = arg1 != 2 && arg1 != 3;
+    %orig(ytpBool(@"noRelatedWatchNexts") && showsRelated ? 1 : arg1);
 }
 %end
 
@@ -773,20 +812,9 @@ static BOOL YTPlusIsAdReel(id model) {
 %end
 
 // Premium logo swap
-%hook UIImageView
-- (void)setImage:(UIImage *)image {
-    if (!ytpBool(@"premiumYTLogo")) return %orig;
-
-    NSString *resourcesPath = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"Frameworks/Module_Framework.framework/Innertube_Resources.bundle"];
-    NSBundle *frameworkBundle = [NSBundle bundleWithPath:resourcesPath];
-
-    if ([[image description] containsString:@"Resources: youtube_logo)"]) {
-        image = [UIImage imageNamed:@"youtube_premium_logo" inBundle:frameworkBundle compatibleWithTraitCollection:nil];
-    } else if ([[image description] containsString:@"Resources: youtube_logo_dark)"]) {
-        image = [UIImage imageNamed:@"youtube_premium_logo_white" inBundle:frameworkBundle compatibleWithTraitCollection:nil];
-    }
-
-    %orig(image);
+%hook YTHeaderLogoControllerImpl
+- (id)defaultLogoImage {
+    return ytpBool(@"premiumYTLogo") ? [%c(YTUIResources) youtubePremiumLogoWithPageStyle:self.pageStyle] : %orig;
 }
 %end
 
@@ -816,18 +844,27 @@ static BOOL YTPlusIsAdReel(id model) {
 - (void)setAutoplaySwitchButtonRenderer:(id)arg1 { if (!ytpBool(@"hideAutoplay")) %orig; }
 - (void)setClosedCaptionsOrSubtitlesButtonAvailable:(BOOL)arg1 { ytpBool(@"hideSubs") ? %orig(NO) : %orig; }
 - (void)setOverlayVisible:(BOOL)visible {
+    // Unrelated setters re-send the current value; only a real change may touch playback
+    BOOL wasVisible = [[self valueForKey:@"_overlayVisible"] boolValue];
     %orig;
-    if (!ytpBool(@"pauseOnOverlay")) return;
+    if (!ytpBool(@"pauseOnOverlay") || wasVisible == visible) return;
     // YTMainAppControlsOverlayView only has -playerViewController when iSponsorBlock's %property is installed
     YTPlayerViewController *player = [self respondsToSelector:@selector(playerViewController)] ? self.playerViewController : YTPlusCurrentPlayerVC;
     visible ? [player pause] : [player play];
+}
+// The paid-promotion badge can also arrive as child item 11 of the controls overlay
+- (void)didInsertPlayerOverlayChildItem:(id)item {
+    if (ytpBool(@"noPromotionCards") && ((int (*)(id, SEL))objc_msgSend)(item, @selector(childItemIdentifier)) == 11) return;
+    %orig;
 }
 %end
 
 // ─── HUD Messages ─────────────────────────────────────────────────────────────
 
-%hook YTHUDMessageView
-- (id)initWithMessage:(id)arg1 dismissHandler:(id)arg2 { return ytpBool(@"noHUDMsgs") ? nil : %orig; }
+// Every toast and snackbar is queued here. Dropping it before the queue (rather than returning a nil
+// message view) keeps the manager from waiting forever for a view that never dismisses.
+%hook GOOHUDManagerInternal
+- (void)showMessageMainThread:(id)message { if (!ytpBool(@"noHUDMsgs")) %orig; }
 %end
 
 // ─── Cold Config Overrides ────────────────────────────────────────────────────
@@ -847,6 +884,15 @@ static BOOL YTPlusIsAdReel(id model) {
 // isLandscapeEngagementPanelSwipeRightToDismissEnabled — removed in 21.16.2
 - (BOOL)enableHideChipsInTheCommentsHeaderOnScrollIos { return ytpBool(@"stickSortComments") ? NO : %orig; }
 - (BOOL)enableSwipeToRemoveInPlaylistWatchEp { return YES; }
+- (BOOL)clientInfraClientConfigEnableSwipeToRemoveInPlaylistWatchEp2 { return YES; }   // the one 21.41.5+ reads
+// Shorts in the "immersive watch" container never create YTShortsPlayerViewController or the
+// playback overlay view, which every Shorts feature hooks. NO falls back to that path.
+- (BOOL)immersiveWatchClientGlobalConfigIosEnableIwfShorts { return NO; }
+// Wraps the player overlay in a plain view; features that look for YTMainAppVideoPlayerOverlayView would stop working
+- (BOOL)iosPlayerClientSharedConfigIosOverlayRefactorMilestone3 { return NO; }
+// The cross-platform captions button ignores setClosedCaptionsOrSubtitlesButtonAvailable:
+- (BOOL)enableIosXplatCaptionsButton { return ytpBool(@"hideSubs") ? NO : %orig; }
+// playlistOldMinibar — ≤21.41.5 only: 21.51.1 dropped the old minibar layout and never reads this flag
 - (BOOL)queueClientGlobalConfigEnableFloatingPlaylistMinibar { return ytpBool(@"playlistOldMinibar") ? NO : %orig; }
 // Shorts config
 - (BOOL)iosEnableVideoPlayerScrubber { return ytpBool(@"shortsProgress") ? YES : %orig; }
@@ -952,6 +998,8 @@ static void YTPHideShortsButtons(UIView *root) {
 - (BOOL)iosEnableShortsPlayerVideoQuality { return YES; }
 - (BOOL)iosEnableShortsPlayerVideoQualityRestartVideo { return YES; }
 - (BOOL)iosEnableSimplerTitleInShortsVideoQualityPicker { return YES; }
+// YouTube's own Shorts zoom overlay sits above the player view and takes the pinch
+- (BOOL)immersiveWatchClientGlobalConfigIosEnablePinchToZoom { return ytpBool(@"pinchToFullscreenShorts") ? NO : %orig; }
 %end
 
 // ─── Dark Background ──────────────────────────────────────────────────────────
@@ -969,7 +1017,7 @@ static void YTPHideShortsButtons(UIView *root) {
 // ─── Fullscreen Actions ───────────────────────────────────────────────────────
 
 %hook YTFullscreenActionsView
-- (BOOL)enabled { return ytpBool(@"noFullscreenActions") ? NO : YES; }
+- (BOOL)enabled { return ytpBool(@"noFullscreenActions") ? NO : %orig; }
 - (void)setEnabled:(BOOL)arg1 { ytpBool(@"noFullscreenActions") ? %orig(NO) : %orig; }
 %end
 
@@ -1027,8 +1075,17 @@ static void YTPHideShortsButtons(UIView *root) {
 
 // ─── Skip Content Warning ─────────────────────────────────────────────────────
 
+// The two other screens also serve age verification, where confirming does nothing
+static BOOL YTPSkipContentWarning(id controller) {
+    if (!ytpBool(@"noContentWarning")) return NO;
+    id status = [[controller valueForKey:@"_userActionRequest"] valueForKey:@"playabilityStatus"];
+    return ((BOOL (*)(id, SEL))objc_msgSend)(status, @selector(isContentCheckRequired));
+}
+
 %hook YTPlayabilityResolutionUserActionUIControllerImpl
 - (void)showConfirmAlert { ytpBool(@"noContentWarning") ? [self confirmAlertDidPressConfirm] : %orig; }
+- (void)showElementsInterstitialOverlay { YTPSkipContentWarning(self) ? [self confirmAlertDidPressConfirm] : %orig; }
+- (void)showModernDialog { YTPSkipContentWarning(self) ? [self confirmAlertDidPressConfirm] : %orig; }
 %end
 
 // ─── Classic Video Quality ────────────────────────────────────────────────────
@@ -1043,6 +1100,14 @@ static void YTPHideShortsButtons(UIView *root) {
 
 %hook YTInlinePlayerBarView
 - (void)layoutSubviews { %orig; if (ytpBool(@"dontSnapToChapter") && [self respondsToSelector:@selector(setEnableSnapToChapter:)]) self.enableSnapToChapter = NO; }
+%end
+
+// 21.41.5+: the snap decision is made here, when scrubbing ends
+%hook YTModularPlayerBarController
+- (void)setUserIsScrubbing:(BOOL)scrubbing {
+    if (ytpBool(@"dontSnapToChapter")) ((void (*)(id, SEL, BOOL))objc_msgSend)(self, @selector(setEnableSnapToChapter:), NO);
+    %orig;
+}
 %end
 
 // ─── Red Progress Bar ─────────────────────────────────────────────────────────
@@ -1072,8 +1137,8 @@ static void YTPHideShortsButtons(UIView *root) {
 // YTSettings removed in 21.16.2 — hints handled by YTUserDefaults below
 
 %hook YTUserDefaults
-- (void)setDisableMDXDeviceDiscovery:(BOOL)arg1 { %orig(ytpBool(@"noCast")); }
-- (BOOL)areHintsDisabled { return ytpBool(@"noHints") ? YES : NO; }
+- (void)setDisableMDXDeviceDiscovery:(BOOL)arg1 { ytpBool(@"noCast") ? %orig(YES) : %orig; }
+- (BOOL)areHintsDisabled { return ytpBool(@"noHints") ? YES : %orig; }
 - (void)setHintsDisabled:(BOOL)arg1 { ytpBool(@"noHints") ? %orig(YES) : %orig; }
 %end
 
@@ -1104,8 +1169,11 @@ static void addEndTime(YTPlayerViewController *self, YTSingleVideoController *vi
     if (![playerView.overlayView isKindOfClass:%c(YTMainAppVideoPlayerOverlayView)]) return;
 
     YTMainAppVideoPlayerOverlayView *overlay = (YTMainAppVideoPlayerOverlayView *)playerView.overlayView;
-    YTLabel *label = overlay.playerBar.durationLabel;
-    overlay.playerBar.endTimeString = endTime;
+    YTInlinePlayerBarContainerView *playerBar = overlay.playerBar;
+    playerBar.endTimeString = endTime;
+    // 21.51.1: no duration label on the container; the WatchTimestampView hook appends the end time
+    if (![playerBar respondsToSelector:@selector(durationLabel)]) return;
+    YTLabel *label = playerBar.durationLabel;
 
     if (![label.text containsString:endTime]) {
         label.text = [label.text stringByAppendingString:[NSString stringWithFormat:@" • %@", endTime]];
@@ -1118,12 +1186,18 @@ static void addEndTime(YTPlayerViewController *self, YTSingleVideoController *vi
 static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video, YTSingleVideoTime *time) {
     if (!ytpBool(@"autoSkipShorts")) return;
 
-    if (floor(time.time) >= floor(video.totalMediaTime)) {
-        if ([self.parentViewController isKindOfClass:%c(YTShortsPlayerViewController)]) {
-            YTShortsPlayerViewController *shortsVC = (YTShortsPlayerViewController *)self.parentViewController;
-            if ([shortsVC respondsToSelector:@selector(reelContentViewRequestsAdvanceToNextVideo:)]) {
-                [shortsVC performSelector:@selector(reelContentViewRequestsAdvanceToNextVideo:)];
-            }
+    // The end lasts for several time updates; ask for the next Short only once
+    static __weak YTSingleVideoController *advancedVideo = nil;
+    if (video.totalMediaTime <= 0 || floor(time.time) < floor(video.totalMediaTime)) {
+        if (advancedVideo == video) advancedVideo = nil;
+        return;
+    }
+    if (advancedVideo == video) return;
+    if ([self.parentViewController isKindOfClass:%c(YTShortsPlayerViewController)]) {
+        YTShortsPlayerViewController *shortsVC = (YTShortsPlayerViewController *)self.parentViewController;
+        if ([shortsVC respondsToSelector:@selector(reelContentViewRequestsAdvanceToNextVideo:)]) {
+            advancedVideo = video;
+            [shortsVC reelContentViewRequestsAdvanceToNextVideo:nil];
         }
     }
 }
@@ -1134,8 +1208,7 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 // YouTube 21.16.2 removed loadWithPlayerTransition:playbackConfig:initialTime:
 // and replaced it with loadWithPlayerPlayback:. Also, YTPlayerViewController is
 // NOT a UIViewController subclass anymore — no viewDidAppear/viewWillDisappear.
-// Use playbackController:didActivateVideo:withPlaybackData: as the "loaded" event
-// and playbackControllerDidFinishPlayback: as the "unloaded" event.
+// Use playbackController:didActivateVideo:withPlaybackData: as the "loaded" event.
 
 - (void)loadWithPlayerPlayback:(id)arg1 {
     %orig;
@@ -1152,12 +1225,6 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 - (void)playbackController:(id)playbackController didActivateVideo:(id)video withPlaybackData:(id)data {
     %orig;
     YTPlusCurrentPlayerVC = self;
-}
-
-- (void)playbackControllerDidFinishPlayback:(id)playbackController {
-    %orig;
-    if (YTPlusCurrentPlayerVC == self)
-        YTPlusCurrentPlayerVC = nil;
 }
 
 %new
@@ -1266,7 +1333,7 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 %property (nonatomic, strong) NSString *endTimeString;
 - (void)setPeekableViewVisible:(BOOL)visible {
     %orig;
-    if (!ytpBool(@"videoEndTime")) return;
+    if (!ytpBool(@"videoEndTime") || ![self respondsToSelector:@selector(durationLabel)]) return;
     if (self.endTimeString && ![self.durationLabel.text containsString:self.endTimeString]) {
         self.durationLabel.text = [self.durationLabel.text stringByAppendingString:[NSString stringWithFormat:@" • %@", self.endTimeString]];
         [self.durationLabel sizeToFit];
@@ -1274,10 +1341,23 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 }
 %end
 
+// 21.51.1: the duration label lives on WatchTimestampView, which rewrites its text on every update
+%hook WatchTimestampView
+- (void)setDuration:(double)duration isOffsetFromLive:(BOOL)isOffsetFromLive {
+    %orig;
+    if (!ytpBool(@"videoEndTime") || ![self.delegate isKindOfClass:%c(YTInlinePlayerBarContainerView)]) return;
+    NSString *endTime = ((YTInlinePlayerBarContainerView *)self.delegate).endTimeString;
+    if (!endTime) return;
+    YTLabel *label = self.durationLabel;
+    label.text = [label.text stringByAppendingFormat:@" • %@", endTime];
+    [label sizeToFit];
+}
+%end
+
 // ─── Exit Fullscreen on Finish ────────────────────────────────────────────────
 
 %hook YTWatchFlowController
-- (BOOL)shouldExitFullScreenOnFinish { return ytpBool(@"exitFullscreen") ? YES : NO; }
+- (BOOL)shouldExitFullScreenOnFinish { return ytpBool(@"exitFullscreen") ? YES : %orig; }
 %end
 
 // ─── Gesture Overrides ────────────────────────────────────────────────────────
@@ -1285,6 +1365,7 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 %hook YTMainAppVideoPlayerOverlayViewController
 - (BOOL)allowDoubleTapToSeekGestureRecognizer { return ytpBool(@"noDoubleTapToSeek") ? NO : %orig; }
 - (BOOL)allowTwoFingerDoubleTapGestureRecognizer { return ytpBool(@"noTwoFingerSnapToChapter") ? NO : %orig; }
+- (BOOL)canTwoFingerDoubleTapForCurrentVideo { return ytpBool(@"noTwoFingerSnapToChapter") ? NO : %orig; }
 
 - (void)didPressPause:(id)arg1 {
     %orig;
@@ -1347,25 +1428,29 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 // Premium check (confirmed path: YTDetailsHeaderViewController didTapOfflineButton). Intercept it
 // and open the YTPlus download manager instead — free, same engine Shorts use. This replaces the
 // old _ASDisplayView offline-button tap hijack, which no longer fires for videos.
+
+// Opens the download manager for a tapped Download item; NO means YouTube's own flow should run.
+// The manager works on the open player, so a Download tapped on any other video is only reported.
+static BOOL YTPlusInterceptDownload(NSString *videoID, UIView *view) {
+    if (!ytpBool(@"downloadManager") || ytpBool(@"noPlayerDownloadButton")) return NO;
+    YTPlayerViewController *player = YTPlusCurrentPlayerVC;
+    UIViewController *presenter = YTPlusPresenter(view, player);
+    if (player && videoID.length && ![videoID isEqualToString:YTPlusVideoID(player)])
+        YTPlusSendToast(@"Open the video first, then use Download.", presenter);
+    else
+        YTPlusShowDownloadMgr(player, presenter, view);
+    return YES;
+}
+
 %hook YTOfflineVideoActionControllerImpl
-- (void)performAction:(NSInteger)action withVideoID:(NSString *)videoID playlistID:(id)playlistID offlineabilityRenderer:(id)renderer fromView:(UIView *)view firstResponder:(id)responder {
-    if (ytpBool(@"downloadManager") && !ytpBool(@"noPlayerDownloadButton") && videoID.length) {
-        YTPlayerViewController *player = YTPlusCurrentPlayerVC;
-        YTPlusShowDownloadMgr(player, YTPlusPresenter(view, player), view);
-        return;   // skip YouTube's offline/Premium flow
-    }
-    %orig;
+- (void)performAction:(int)action withVideoID:(NSString *)videoID playlistID:(id)playlistID offlineabilityRenderer:(id)renderer fromView:(UIView *)view firstResponder:(id)responder {
+    if (!videoID.length || !YTPlusInterceptDownload(videoID, view)) %orig;
 }
 // The Premium popup itself is sent here (free/gated video -> showUpsellWithOfflineabilityRenderer:
 // -> showUpsell:). This is the guaranteed convergence point for the case the user sees, so
 // intercept it and open the download manager instead of the upsell. videoID is arg 2.
 - (void)showUpsell:(id)upsell videoID:(NSString *)videoID firstResponder:(id)responder {
-    if (ytpBool(@"downloadManager") && !ytpBool(@"noPlayerDownloadButton")) {
-        YTPlayerViewController *player = YTPlusCurrentPlayerVC;
-        YTPlusShowDownloadMgr(player, YTPlusPresenter(nil, player), nil);
-        return;   // suppress the Premium upsell
-    }
-    %orig;
+    if (!YTPlusInterceptDownload(videoID, nil)) %orig;
 }
 %end
 
@@ -1375,12 +1460,7 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 // hooks never fired. Intercept it and open the YTPlus download manager instead.
 %hook YTYPCGetOfflineUpsellEndpointCommandHandlerImpl
 - (void)executeWithCommand:(id)command entry:(id)entry fromView:(UIView *)view sender:(id)sender {
-    if (ytpBool(@"downloadManager") && !ytpBool(@"noPlayerDownloadButton")) {
-        YTPlayerViewController *player = YTPlusCurrentPlayerVC;
-        YTPlusShowDownloadMgr(player, YTPlusPresenter(view, player), view);
-        return;   // suppress the Premium upsell fetch/popup
-    }
-    %orig;
+    if (!YTPlusInterceptDownload(nil, view)) %orig;
 }
 %end
 
@@ -1390,22 +1470,27 @@ static void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController
 // download-vs-Premium-upsell. Intercept it -> open the YTPlus download manager (free). This is the
 // general download entry, so it covers the 3-dot menu and the action-bar/header button.
 // The class was renamed to …Impl in 21.41.5; both names are hooked.
-static BOOL YTPlusInterceptDownloadCommand(UIView *view) {
-    if (!ytpBool(@"downloadManager") || ytpBool(@"noPlayerDownloadButton")) return NO;
-    YTPlayerViewController *player = YTPlusCurrentPlayerVC;
-    YTPlusShowDownloadMgr(player, YTPlusPresenter(view, player), view);
-    return YES;   // skip YouTube's download-action request / Premium upsell
+// Playlist downloads carry only a playlist ID, which never matches the open video.
+static NSString *YTPlusDownloadCommandVideoID(id command) {
+    if (![command respondsToSelector:@selector(extensionsCurrentlySet)]) return nil;
+    for (id extension in ((NSArray *(*)(id, SEL))objc_msgSend)(command, @selector(extensionsCurrentlySet))) {
+        id message = ((id (*)(id, SEL, id))objc_msgSend)(command, @selector(getExtension:), extension);
+        if (![message isKindOfClass:%c(YTIGetDownloadActionCommand)]) continue;
+        NSString *videoID = ((NSString *(*)(id, SEL))objc_msgSend)(message, @selector(videoId));
+        return videoID.length ? videoID : ((NSString *(*)(id, SEL))objc_msgSend)(message, @selector(playlistId));
+    }
+    return nil;
 }
 
 %hook YTGetDownloadActionCommandHandler
 - (void)executeWithCommand:(id)command entry:(id)entry fromView:(UIView *)view sender:(id)sender {
-    if (!YTPlusInterceptDownloadCommand(view)) %orig;
+    if (!YTPlusInterceptDownload(YTPlusDownloadCommandVideoID(command), view)) %orig;
 }
 %end
 
 %hook YTGetDownloadActionCommandHandlerImpl
 - (void)executeWithCommand:(id)command entry:(id)entry fromView:(UIView *)view sender:(id)sender {
-    if (!YTPlusInterceptDownloadCommand(view)) %orig;
+    if (!YTPlusInterceptDownload(YTPlusDownloadCommandVideoID(command), view)) %orig;
 }
 %end
 
@@ -1475,7 +1560,7 @@ static BOOL isAdDescription(NSString *desc) {
 // Filter sections before cells are created — runs at data pipeline level
 %hook YTInnerTubeCollectionViewController
 - (void)displaySectionsWithReloadingSectionControllerByRenderer:(id)renderer {
-    if (ytpBool(@"noAds") || ytpBool(@"hideShorts") || ytpBool(@"noContinueWatching")) {
+    if (ytpBool(@"noAds") || ytpBool(@"hideShorts") || ytpBool(@"hideMerchShelf") || ytpBool(@"noContinueWatching")) {
         NSMutableArray *sectionRenderers = [self valueForKey:@"_sectionRenderers"];
         if (sectionRenderers) {
             NSIndexSet *removeIdx = [sectionRenderers indexesOfObjectsPassingTest:^BOOL(id obj, NSUInteger idx, BOOL *stop) {
@@ -1493,7 +1578,7 @@ static BOOL isAdDescription(NSString *desc) {
     %orig;
 }
 - (void)addSectionsFromArray:(NSArray *)array {
-    if (ytpBool(@"noAds") || ytpBool(@"hideShorts") || ytpBool(@"noContinueWatching")) {
+    if (ytpBool(@"noAds") || ytpBool(@"hideShorts") || ytpBool(@"hideMerchShelf") || ytpBool(@"noContinueWatching")) {
         NSMutableArray *filtered = [array mutableCopy];
         NSIndexSet *removeIdx = [filtered indexesOfObjectsPassingTest:^BOOL(id obj, NSUInteger idx, BOOL *stop) {
             NSString *desc = [obj description];
@@ -1572,6 +1657,11 @@ static BOOL isAdDescription(NSString *desc) {
 - (void)setPausedStateCarouselVisible:(BOOL)arg1 animated:(BOOL)arg2 { ytpBool(@"hideShortsSubscriptions") ? %orig(NO, arg2) : %orig; }
 %end
 
+// 21.51.1: YTReelPausedStateCarouselView → YTReelAccessoryView
+%hook YTReelAccessoryView
+- (void)setAccessoryViewVisible:(BOOL)arg1 animated:(BOOL)arg2 { ytpBool(@"hideShortsSubscriptions") ? %orig(NO, arg2) : %orig; }
+%end
+
 %hook YTReelHeaderView
 - (void)setTitleLabelVisible:(BOOL)arg1 animated:(BOOL)arg2 { ytpBool(@"hideShortsLogo") ? %orig(NO, arg2) : %orig; }
 %end
@@ -1620,6 +1710,9 @@ static BOOL isAdDescription(NSString *desc) {
 //     reelActionBarViewModel(1092).buttonViewModels(1): likeButtonViewModel 484585818,
 //       dislikeButtonViewModel 484590786, segmentedLikeDislikeButtonViewModel 484586709,
 //       buttonViewModel 461054335 with accessibilityId(17) id.reel_{comment,share,remix}_button
+// The top bar is a separate element with the same nesting around topBarViewModel(2188):
+//     trailingButtons(6) → topBarConditionalButtonViewModel(2187).button(1) → buttonViewModel 461054335,
+//       accessibilityId(17) id.reel_more_button | onTap(4) → 169495254 → searchEndpoint 48687709
 typedef NS_OPTIONS(uint32_t, YTPShortsPart) {
     YTPShortsChannel     = 1 << 0,
     YTPShortsDescription = 1 << 1,
@@ -1632,6 +1725,8 @@ typedef NS_OPTIONS(uint32_t, YTPShortsPart) {
     YTPShortsShare       = 1 << 8,
     YTPShortsRemix       = 1 << 9,
     YTPShortsDislike     = 1 << 10,
+    YTPShortsSearch      = 1 << 11,
+    YTPShortsMore        = 1 << 12,
 };
 
 static YTPShortsPart YTPShortsHiddenParts(void) {
@@ -1647,6 +1742,8 @@ static YTPShortsPart YTPShortsHiddenParts(void) {
     if (ytpBool(@"hideShortsShare"))       hidden |= YTPShortsShare;
     if (ytpBool(@"hideShortsRemix"))       hidden |= YTPShortsRemix;
     if (ytpBool(@"hideShortsDislike"))     hidden |= YTPShortsDislike;
+    if (ytpBool(@"hideShortsSearch"))      hidden |= YTPShortsSearch;
+    if (ytpBool(@"hideShortsMore"))        hidden |= YTPShortsMore;
     return hidden;
 }
 
@@ -1817,6 +1914,17 @@ static YTPPBAction YTPActionBarVisitor(uint32_t field, YTPPBSlice payload, YTPSh
     return parts && (parts & hidden) == parts ? YTPPBDrop : YTPPBKeep;
 }
 
+static YTPPBAction YTPTopBarVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
+    YTPPBSlice button, value;
+    if (field != 6 || !YTPPBFirst(payload, 2187, &button) || !YTPPBFirst(button, 1, &button) ||
+        !YTPPBFirst(button, 461054335, &button)) return YTPPBKeep;
+    if (YTPPBFirst(button, 17, &value) && YTPPBEquals(value, "id.reel_more_button"))
+        return (hidden & YTPShortsMore) ? YTPPBDrop : YTPPBKeep;
+    if (YTPPBFirst(button, 4, &value) && YTPPBFirst(value, 169495254, &value) && YTPPBFirst(value, 48687709, &value))
+        return (hidden & YTPShortsSearch) ? YTPPBDrop : YTPPBKeep;
+    return YTPPBKeep;
+}
+
 static YTPPBAction YTPShortsRendererVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement);
 
 static YTPPBAction YTPOverlayViewModelVisitor(uint32_t field, YTPPBSlice payload, YTPShortsPart hidden, NSData **replacement) {
@@ -1829,6 +1937,7 @@ static YTPPBAction YTPShortsRendererVisitor(uint32_t field, YTPPBSlice payload, 
     YTPPBVisitor next = field == 2041 ? YTPOverlayViewModelVisitor
                       : field == 1198 ? YTPMetapanelVisitor
                       : field == 1092 ? YTPActionBarVisitor
+                      : field == 2188 ? YTPTopBarVisitor
                       : NULL;
     if (!next) return YTPPBKeep;
     *replacement = YTPPBRewrite(payload, hidden, next);
@@ -1898,6 +2007,10 @@ static id YTPMessageChild(id message, SEL getter) {
 - (void)setActionBarElementRenderer:(id)renderer { YTPPruneShortsElementRenderer(renderer); %orig; }
 %end
 
+%hook YTReelHeaderView
+- (void)setElementRenderer:(id)renderer parentResponder:(id)responder { YTPPruneShortsElementRenderer(renderer); %orig; }
+%end
+
 // ─── Pinch to Fullscreen (Shorts) ────────────────────────────────────────────
 
 static BOOL isOverlayShown = YES;
@@ -1933,12 +2046,6 @@ static BOOL isOverlayShown = YES;
         longPress.minimumPressDuration = 0.5;
         [self addGestureRecognizer:longPress];
     }
-}
-// Block promoted reel ads
-// setShortsAdsRenderer: removed in 21.16.2
-- (BOOL)hasShortsAdsRenderer {
-    if (ytpBool(@"noAds")) return NO;
-    return %orig;
 }
 
 %new
@@ -2092,18 +2199,26 @@ static void genImageFromLayer(CALayer *layer, UIColor *bgColor, void (^completio
     NSRange dashRange = [urlStr rangeOfString:@"-" options:0 range:NSMakeRange(sizeRange.location, urlStr.length - sizeRange.location)];
     if (dashRange.location == NSNotFound) return;
     NSString *newURL = [urlStr stringByReplacingCharactersInRange:NSMakeRange(sizeRange.location + 2, dashRange.location - sizeRange.location - 2) withString:@"1024"];
-    UIImage *image = [UIImage imageWithData:[NSData dataWithContentsOfURL:[NSURL URLWithString:newURL]]];
-    if (!image) return;
-    YTDefaultSheetController *sheet = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
-    [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SaveProfilePicture") iconImage:YTPImageNamed(@"yt_outline_image_24pt") style:0 handler:^{
-        UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil);
-        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Saved") firstResponder:self.keepalive_node.closestViewController] send];
-    }]];
-    [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyProfilePicture") iconImage:YTPImageNamed(@"yt_outline_library_image_24pt") style:0 handler:^{
-        [UIPasteboard generalPasteboard].image = image;
-        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.keepalive_node.closestViewController] send];
-    }]];
-    [sheet presentFromViewController:self.keepalive_node.closestViewController animated:YES completion:nil];
+    NSURL *URL = [NSURL URLWithString:newURL];
+    if (!URL) return;
+    [[NSURLSession.sharedSession dataTaskWithURL:URL completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        UIImage *image = data ? [UIImage imageWithData:data] : nil;
+        if (!image) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *presenter = self.keepalive_node.closestViewController;
+            if (!presenter) return;   // scrolled away meanwhile
+            YTDefaultSheetController *sheet = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
+            [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SaveProfilePicture") iconImage:YTPImageNamed(@"yt_outline_image_24pt") style:0 handler:^{
+                UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil);
+                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Saved") firstResponder:presenter] send];
+            }]];
+            [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyProfilePicture") iconImage:YTPImageNamed(@"yt_outline_library_image_24pt") style:0 handler:^{
+                [UIPasteboard generalPasteboard].image = image;
+                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:presenter] send];
+            }]];
+            [sheet presentFromViewController:presenter animated:YES completion:nil];
+        });
+    }] resume];
 }
 
 %new
@@ -2416,10 +2531,6 @@ static void YTPlusApplyDownloadHeaders(NSMutableURLRequest *request, NSDictionar
         NSString *cookies = YTPlusYouTubeCookiesString();
         if (cookies.length > 0) [request setValue:cookies forHTTPHeaderField:@"Cookie"];
     }
-    extern NSString *ytpGlobalAuthHeader;
-    if (ytpGlobalAuthHeader && !YTPlusHTTPHeadersContainField(headers, @"Authorization")) {
-        [request setValue:ytpGlobalAuthHeader forHTTPHeaderField:@"Authorization"];
-    }
     [request setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
 }
 
@@ -2458,10 +2569,6 @@ static void YTPlusApplyDownloadHeaders(NSMutableURLRequest *request, NSDictionar
         if (!YTPlusHTTPHeadersContainField(additionalHeaders, @"Cookie")) {
             NSString *cookies = YTPlusYouTubeCookiesString();
             if (cookies.length > 0) additionalHeaders[@"Cookie"] = cookies;
-        }
-        extern NSString *ytpGlobalAuthHeader;
-        if (ytpGlobalAuthHeader && !YTPlusHTTPHeadersContainField(additionalHeaders, @"Authorization")) {
-            additionalHeaders[@"Authorization"] = ytpGlobalAuthHeader;
         }
         additionalHeaders[@"Accept-Encoding"] = @"identity";
         configuration.HTTPAdditionalHeaders = additionalHeaders;
@@ -2551,7 +2658,8 @@ static void YTPlusApplyDownloadHeaders(NSMutableURLRequest *request, NSDictionar
         [self startChunkLocked:chunk];
     }
 
-    if (self.activeTaskCount == 0 && self.pendingChunks.count == 0) {
+    // activeTaskCount drops before a chunk is written, so completedBytes decides when the file is whole
+    if (self.activeTaskCount == 0 && self.pendingChunks.count == 0 && self.completedBytes == self.expectedBytes) {
         [self finishSuccessfullyLocked];
     }
 }
@@ -3494,7 +3602,7 @@ static YTPlusMediaFormat *YTPlusMediaFormatFromStream(id stream, BOOL video) {
         NSInteger labelHeight = YTPlusResFromQuality(format.qualityLabel);
         NSInteger labelFPS = YTPlusFPSFromQuality(format.qualityLabel);
         if (labelHeight == 960) format.qualityLabel = YTPlusQualityLabel(labelHeight, fps ?: labelFPS, nil);
-        else if (labelFPS == 0 && fps > 0) format.qualityLabel = YTPlusQualityLabel(height, fps, format.qualityLabel);
+        else if (labelFPS == 0 && fps > 0) format.qualityLabel = YTPlusQualityLabel(labelHeight ?: height, fps, format.qualityLabel);
         if (format.qualityLabel.length == 0) format.qualityLabel = YTPlusQualityLabel(height, fps, nil);
     }
     if (format.qualityLabel.length == 0 && !video) format.qualityLabel = @"Audio";
@@ -3545,7 +3653,8 @@ static YTPlusMediaFormat *YTPlusMediaFormatFromStream(id stream, BOOL video) {
         ]) {
             if (value.length) [audioTraits addObject:value];
         }
-        format.drcAudio = [[audioTraits componentsJoinedByString:@" "] localizedCaseInsensitiveContainsString:@"drc"];
+        format.drcAudio = YTPlusBoolFromSel(stream, @selector(isDRCFormat)) || YTPlusBoolFromSel(stream, @selector(isDrc))
+                       || YTPlusBoolFromSel(formatStream, @selector(isDrc));
 
         // Detect default/original audio track
         NSString *traitsJoined = [audioTraits componentsJoinedByString:@" "];
@@ -3652,8 +3761,8 @@ static NSArray <YTPlusMediaFormat *> *YTPlusFormatsForPlayer(YTPlayerViewControl
         if (!video && left.isDefaultAudio != right.isDefaultAudio)
             return left.isDefaultAudio ? NSOrderedAscending : NSOrderedDescending;
 
-        if (!video && ytpBool(@"downloadPreferDRC") && left.drcAudio != right.drcAudio)
-            return left.drcAudio ? NSOrderedAscending : NSOrderedDescending;
+        if (!video && left.drcAudio != right.drcAudio)
+            return left.drcAudio == ytpBool(@"downloadPreferDRC") ? NSOrderedAscending : NSOrderedDescending;
         if (left.contentLength != right.contentLength)
             return left.contentLength > right.contentLength ? NSOrderedAscending : NSOrderedDescending;
         return NSOrderedSame;
@@ -3895,7 +4004,6 @@ static void YTPlusPresentMenu(NSString *title, NSArray <YTPlusMenuItem *> *items
         };
         configuration.HTTPMaximumConnectionsPerHost = YTPlusFastDownloadConcurrency;
         configuration.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-        configuration.timeoutIntervalForResource = 300;
         _session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:[NSOperationQueue mainQueue]];
     }
     return self;
@@ -4102,7 +4210,8 @@ static void YTPlusPresentMenu(NSString *title, NSArray <YTPlusMenuItem *> *items
         }
 
         self.completedBytes += MAX(videoFormat.contentLength, self.currentBytes);
-        [self updateProgressTitle:@"Downloading audio" progress:(self.totalBytes ? (float)self.completedBytes / (float)self.totalBytes : 0.5f)];
+        self.baseProgressTitle = @"Downloading audio";
+        [self updateProgressTitle:self.baseProgressTitle progress:(self.totalBytes ? (float)self.completedBytes / (float)self.totalBytes : 0.5f)];
         [self downloadURL:audioURL toURL:self.audioTempURL expectedBytes:audioFormat.contentLength headers:audioFormat.httpHeaders completion:^(NSURL *audioFileURL, NSError *audioError) {
             __strong typeof(weakSelf) self = weakSelf;
             if (!self || audioError) {
@@ -4463,16 +4572,15 @@ static void YTPlusPresentMenu(NSString *title, NSArray <YTPlusMenuItem *> *items
 
 @end
 
-static void YTPlusDownloadThumb(NSString *videoID, UIViewController *presenter) {
-    NSURL *thumbnailURL = YTPlusThumbnailURL(videoID);
-    if (!thumbnailURL) {
-        YTPlusSendToast(@"No thumbnail found", presenter);
-        return;
-    }
-
-    YTPlusSendToast(@"Downloading thumbnail", presenter);
+static void YTPlusSaveThumbURL(NSURL *thumbnailURL, UIViewController *presenter) {
     [[NSURLSession.sharedSession dataTaskWithURL:thumbnailURL completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        UIImage *image = data ? [UIImage imageWithData:data] : nil;
+        // Videos without a max-resolution thumbnail answer 404 with a grey placeholder image
+        BOOL missing = [response isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)response).statusCode == 404;
+        if (missing && [thumbnailURL.lastPathComponent isEqualToString:@"maxresdefault.jpg"]) {
+            YTPlusSaveThumbURL([thumbnailURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"hqdefault.jpg"], presenter);
+            return;
+        }
+        UIImage *image = data && !missing ? [UIImage imageWithData:data] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!image || error) {
                 YTPlusSendToast(error.localizedDescription ?: @"Thumbnail failed", presenter);
@@ -4495,6 +4603,19 @@ static void YTPlusDownloadThumb(NSString *videoID, UIViewController *presenter) 
     }] resume];
 }
 
+static void YTPlusDownloadThumb(NSString *videoID, UIViewController *presenter) {
+    NSURL *thumbnailURL = YTPlusThumbnailURL(videoID);
+    if (!thumbnailURL) {
+        YTPlusSendToast(@"No thumbnail found", presenter);
+        return;
+    }
+    YTPlusSendToast(@"Downloading thumbnail", presenter);
+    YTPlusSaveThumbURL(thumbnailURL, presenter);
+}
+
+// 21.30+ clients are only given a server-side streaming endpoint, not per-format file URLs
+static NSString *const kYTPlusNoStreamsMessage = @"YouTube sends no download links to this app version";
+
 static void YTPlusCopyVideoInfo(YTPlayerViewController *player, UIViewController *presenter) {
     NSString *videoID = YTPlusVideoID(player);
     NSString *title = YTPlusVideoTitle(player);
@@ -4510,7 +4631,7 @@ static void YTPlusShowVideoSheet(YTPlayerViewController *player, UIViewControlle
     NSString *videoID = YTPlusVideoID(player);
 
     if (videoFormats.count == 0 || !audioFormat) {
-        YTPlusSendToast(@"No video/audio streams found", presenter);
+        YTPlusSendToast(kYTPlusNoStreamsMessage, presenter);
         return;
     }
 
@@ -4531,15 +4652,6 @@ static void YTPlusShowAudioSrcSheet(YTPlayerViewController *player, YTPlusAudioO
     NSString *videoID = YTPlusVideoID(player);
     NSMutableArray *items = [NSMutableArray array];
 
-    if (audioFormats.count == 0) {
-        if (items.count) {
-            YTPlusPresentMenu(@"Download audio", items, presenter, sender);
-            return;
-        }
-        YTPlusSendToast(@"No audio streams found", presenter);
-        return;
-    }
-
     NSUInteger index = 1;
     for (YTPlusMediaFormat *format in audioFormats) {
         NSString *rowTitle = audioFormats.count == 1 ? @"Audio" : [NSString stringWithFormat:@"Audio %lu", (unsigned long)index++];
@@ -4553,8 +4665,14 @@ static void YTPlusShowAudioSrcSheet(YTPlayerViewController *player, YTPlusAudioO
 }
 
 static void YTPlusShowAudioSheet(YTPlayerViewController *player, UIViewController *presenter, UIView *sender) {
+    if (YTPlusFormatsForPlayer(player, NO).count == 0) {
+        YTPlusSendToast(kYTPlusNoStreamsMessage, presenter);
+        return;
+    }
     NSMutableArray *items = [NSMutableArray array];
+    BOOL canConvert = YTPlusFFmpegKitAvailable();
     for (YTPlusAudioOutputFormat *format in YTPlusAudioOutputFormats()) {
+        if (!format.passthroughWhenCompatible && !canConvert) continue;   // needs FFmpegKit
         [items addObject:[YTPlusMenuItem itemWithTitle:format.title subtitle:YTPlusAudioSubtitle(format) icon:YTPlusIconImage(21) handler:^{
             if (!format.supported) {
                 YTPlusSendToast(@"DSD export is not supported by bundled FFmpeg.", presenter);
@@ -4665,34 +4783,9 @@ void YTPlusConfigureDownloadBtn(_ASDisplayView *view) {
     objc_setAssociatedObject(view, @selector(YTPlusDownloadButtonTapped:), @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-NSString *ytpGlobalAuthHeader = nil;
-
-// SSOAuthorization removed in 21.16.2
-
-%hook SSOAuthorizationImpl
-- (id)accessToken {
-    id token = %orig;
-    if ([token isKindOfClass:[NSString class]] && [(NSString *)token length] > 0) {
-        ytpGlobalAuthHeader = [NSString stringWithFormat:@"Bearer %@", token];
-    }
-    return token;
-}
-%end
-
-%hook GNPSSOAuthorizationService
-- (id)authToken {
-    id token = %orig;
-    if ([token isKindOfClass:[NSString class]] && [(NSString *)token length] > 0) {
-        ytpGlobalAuthHeader = [NSString stringWithFormat:@"Bearer %@", token];
-    }
-    return token;
-}
-%end
-
 // ─── Tab Bar ──────────────────────────────────────────────────────────────────
 
-%hook YTPivotBarView
-- (void)setRenderer:(YTIPivotBarRenderer *)renderer {
+static void YTPlusEditPivotRenderer(YTIPivotBarRenderer *renderer) {
     NSMutableArray *items = [renderer itemsArray];
 
     NSDictionary *toRemove = @{
@@ -4719,12 +4812,18 @@ NSString *ytpGlobalAuthHeader = nil;
     }];
 
     if (exploreIdx == NSNotFound && (ytpBool(@"reExplore") || ytpBool(@"addExplore"))) {
-        YTIPivotBarSupportedRenderers *exploreTab = [%c(YTIPivotBarRenderer) pivotSupportedRenderersWithBrowseId:[%c(YTIBrowseRequest) browseIDForExploreTab] title:LOC(@"Explore") iconType:292];
+        YTIPivotBarSupportedRenderers *exploreTab = [%c(YTIPivotBarRenderer) pivotSupportedRenderersWithBrowseId:[%c(YTIBrowseRequest) browseIDForExploreTab] title:LOC(@"FEexplore") iconType:292];
         [items insertObject:exploreTab atIndex:1];
     }
-
-    %orig;
 }
+
+%hook YTPivotBarView
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer { YTPlusEditPivotRenderer(renderer); %orig; }
+%end
+
+// The floating bar used on iOS 26.1+ (Liquid Glass) is a separate class
+%hook YTFloatingPivotBarView
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer { YTPlusEditPivotRenderer(renderer); %orig; }
 %end
 
 %hook YTPivotBarIndicatorView
@@ -4980,7 +5079,7 @@ static void manageSpeedmaster(UILongPressGestureRecognizer *gesture, YTMainAppVi
         rateBeforeSpeedmaster = delegate.currentPlaybackRate;
         [delegate setPlaybackRate:[speeds[ytpInt(@"speedIndex")] floatValue]];
         [edu setVisible:YES];
-    } else if (gesture.state == UIGestureRecognizerStateEnded) {
+    } else if (gesture.state >= UIGestureRecognizerStateEnded) {   // ended, cancelled or failed
         [delegate setPlaybackRate:rateBeforeSpeedmaster];
         [edu setVisible:NO];
     }

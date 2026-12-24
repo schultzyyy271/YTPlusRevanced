@@ -1,6 +1,35 @@
 #import "Gonerino_Compat.h"
 #import "Tweak.h"
 
+static void showToast(NSString *message) {
+    UIViewController *topVC = [[UIApplication sharedApplication] delegate].window.rootViewController;
+    while (topVC.presentedViewController) topVC = topVC.presentedViewController;
+    if (topVC) [[%c(YTToastResponderEvent) eventWithMessage:message firstResponder:topVC] send];
+}
+
+static void blockFromNode(id node, BOOL channel) {
+    __block NSString *blocked = nil;
+    id playerNode = [Util playerNodeInNode:node];
+    // Only available once the inline preview has started; the completion runs synchronously or not at all
+    if (playerNode) {
+        [Util extractVideoInfoFromNode:playerNode completion:^(NSString *videoId, NSString *videoTitle, NSString *ownerName) {
+            if (channel) {
+                blocked = ownerName;
+            } else if (videoId) {
+                [[VideoManager sharedInstance] addBlockedVideo:videoId title:videoTitle channel:ownerName];
+                blocked = videoTitle ?: videoId;
+            }
+        }];
+    }
+    if (channel) {
+        if (!blocked.length) blocked = [Util channelNameInNode:node];
+        if (blocked.length) [[ChannelManager sharedInstance] addBlockedChannel:blocked];
+    }
+    showToast(blocked.length ? [NSString stringWithFormat:@"Blocked %@", blocked]
+              : channel     ? @"Couldn't read the channel name"
+                            : @"Couldn't read the video. Let its preview start, then try again.");
+}
+
 %hook YTAsyncCollectionView
 
 - (void)layoutSubviews {
@@ -44,10 +73,17 @@
                 }
             }
 
-            if (indexPathsToRemove.count > 0) {
-                [strongSelf
-                    performBatchUpdates:^{ [strongSelf deleteItemsAtIndexPaths:indexPathsToRemove]; }
-                             completion:nil];
+            if (indexPathsToRemove.count == 0) return;
+            // Remove the entries from the feed's own model, which deletes the cells too. Deleting only
+            // the cells leaves the two out of step and the next page load crashes.
+            UIResponder *responder = strongSelf;
+            while (responder && ![responder isKindOfClass:%c(YTCollectionViewController)]) responder = responder.nextResponder;
+            YTCollectionViewController *controller = (YTCollectionViewController *)responder;
+            if (!controller || controller.collectionView != strongSelf) return;
+            NSArray *sorted = [indexPathsToRemove sortedArrayUsingSelector:@selector(compare:)];
+            for (NSIndexPath *indexPath in sorted.reverseObjectEnumerator) {
+                id section = [controller sectionControllerAtIndex:indexPath.section];
+                if ([section respondsToSelector:@selector(removeEntryAtIndex:)]) [section removeEntryAtIndex:indexPath.item];
             }
         } @catch (NSException *exception) {
             NSLog(@"[Gonerino] Exception in removeOffendingCells: %@", exception);
@@ -61,6 +97,7 @@
 
 - (void)addAction:(YTActionSheetAction *)action {
     %orig;
+    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"GonerinoEnabled"]) return;
 
     static void *blockActionKey = &blockActionKey;
     if (objc_getAssociatedObject(self, blockActionKey)) {
@@ -83,8 +120,7 @@
         return;
     }
 
-    __weak typeof(self) weakSelf = self;
-    CGSize iconSize              = CGSizeMake(24, 24);
+    CGSize iconSize = CGSizeMake(24, 24);
     if (action) {
         UIImage *originalIcon = [action valueForKey:@"_iconImage"];
         if (originalIcon) {
@@ -96,80 +132,13 @@
         actionWithTitle:@"Block channel"
               iconImage:[Util createBlockChannelIconWithSize:iconSize]
                   style:0
-                handler:^(YTActionSheetAction *action) {
-                    __strong typeof(self) strongSelf = weakSelf;
-                    @try {
-                        UIView *sourceView = [strongSelf valueForKey:@"sourceView"];
-                        id node            = [sourceView valueForKey:@"asyncdisplaykit_node"];
-
-                        if ([node respondsToSelector:@selector(subnodes)]) {
-                            for (id subnode in [node subnodes]) {
-                                if ([subnode isKindOfClass:NSClassFromString(@"YTInlinePlaybackPlayerNode")]) {
-                                    [Util extractVideoInfoFromNode:subnode
-                                                        completion:^(NSString *videoId, NSString *videoTitle,
-                                                                     NSString *ownerName) {
-                                                            if (ownerName) {
-                                                                [[ChannelManager sharedInstance]
-                                                                    addBlockedChannel:ownerName];
-                                                                UIViewController *viewController =
-                                                                    (UIViewController *)strongSelf;
-                                                                [[%c(YTToastResponderEvent)
-                                                                    eventWithMessage:[NSString
-                                                                                         stringWithFormat:@"Blocked %@",
-                                                                                                          ownerName]
-                                                                      firstResponder:viewController] send];
-                                                            }
-                                                        }];
-                                    break;
-                                }
-                            }
-                        }
-                    } @catch (NSException *e) {
-                        NSLog(@"[Gonerino] Exception in block action: %@", e);
-                    }
-                }];
+                handler:^(YTActionSheetAction *action) { blockFromNode(node, YES); }];
 
     YTActionSheetAction *blockVideoAction = [%c(YTActionSheetAction)
         actionWithTitle:@"Block video"
               iconImage:[Util createBlockVideoIconWithSize:iconSize]
                   style:0
-                handler:^(YTActionSheetAction *action) {
-                    __strong typeof(self) strongSelf = weakSelf;
-                    @try {
-                        UIView *sourceView = [strongSelf valueForKey:@"sourceView"];
-                        id node            = [sourceView valueForKey:@"asyncdisplaykit_node"];
-
-                        if ([node respondsToSelector:@selector(subnodes)]) {
-                            for (id subnode in [node subnodes]) {
-                                if ([subnode isKindOfClass:NSClassFromString(@"YTInlinePlaybackPlayerNode")]) {
-                                    [Util
-                                        extractVideoInfoFromNode:subnode
-                                                      completion:^(NSString *videoId, NSString *videoTitle,
-                                                                   NSString *ownerName) {
-                                                          if (videoId) {
-                                                              [[VideoManager sharedInstance] addBlockedVideo:videoId
-                                                                                                       title:videoTitle
-                                                                                                     channel:ownerName];
-                                                              UIViewController *viewController =
-                                                                  (UIViewController *)strongSelf;
-                                                              [[%c(YTToastResponderEvent)
-                                                                  eventWithMessage:
-                                                                      [NSString stringWithFormat:@"Blocked video: %@",
-                                                                                                 videoTitle ?: videoId]
-                                                                    firstResponder:viewController] send];
-                                                              if ([strongSelf respondsToSelector:@selector(dismiss)]) {
-                                                                  [strongSelf dismiss];
-                                                              }
-                                                          }
-                                                      }];
-                                    break;
-                                }
-                            }
-                        }
-                    } @catch (NSException *e) {
-                        NSLog(@"[Gonerino] Exception in block action: %@", e);
-                    }
-                }];
+                handler:^(YTActionSheetAction *action) { blockFromNode(node, NO); }];
 
     objc_setAssociatedObject(self, blockActionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self addAction:blockChannelAction];

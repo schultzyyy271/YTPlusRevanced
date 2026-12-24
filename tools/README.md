@@ -114,8 +114,8 @@ Most overlaps are **intentional chaining** (every tweak adding its own settings 
 buttons stacking) — that's by design and works. Only investigate ones where two tweaks would *fight*
 over the same return value.
 
-### Verified-clean status (21.41.5)
-Audited all 24 cross-file overlapping `(class, method)` hooks: **every cross-tweak overlap calls
+### Verified-clean status (21.51.1)
+Audited all 26 cross-file overlapping `(class, method)` hooks: **every cross-tweak overlap calls
 `%orig` and passes through in its default path → they chain cleanly.** The only hook that never calls
 `%orig` is YouPiP's own `activatePiPController` on `MLPIPController` and its 21.41.5 rename
 `MLPIPControllerImpl`, hooked by the **Legacy `%group`** (only `%init`'d in compatibility mode) and

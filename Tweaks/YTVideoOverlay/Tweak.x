@@ -124,6 +124,30 @@ static YTQTMButton *createButtonTop(BOOL isText, YTMainAppControlsOverlayView *s
     return button;
 }
 
+// Just above the peekable view, i.e. below the scrubber's touch area, like YouTube's own bottom buttons
+static void addBottomButton(YTInlinePlayerBarContainerView *self, UIView *button) {
+    UIView *peekableView = [self peekableView];
+    if (peekableView.superview == self)
+        [self insertSubview:button aboveSubview:peekableView];
+    else
+        [self addSubview:button];
+}
+
+// YouTube lets the chapter title run up to its own bottom buttons, which end right of ours
+static void shortenChapterTitle(YTInlinePlayerBarContainerView *self, CGFloat maxX) {
+    if (![self respondsToSelector:@selector(currentTimeTitleView)]) return;
+    UIView *pill = [self currentTimeTitleView], *title = [self currentTimeTitleLabel], *chevron = [self tappableChevronIconView];
+    CGFloat overflow = CGRectGetMaxX(pill.frame) + 8 - maxX;
+    if (overflow <= 0 || title.frame.size.width <= overflow) return;
+    CGRect frame = title.frame;
+    frame.size.width -= overflow;
+    title.frame = frame;
+    frame = pill.frame;
+    frame.size.width -= overflow;
+    pill.frame = frame;
+    chevron.frame = CGRectOffset(chevron.frame, -overflow, 0);
+}
+
 static YTQTMButton *createButtonBottom(BOOL isText, YTInlinePlayerBarContainerView *self, NSString *buttonId, NSString *accessibilityLabel, SEL selector) {
     if (!self) return nil;
     YTQTMButton *button;
@@ -145,7 +169,7 @@ static YTQTMButton *createButtonBottom(BOOL isText, YTInlinePlayerBarContainerVi
     [button addTarget:self action:selector forControlEvents:UIControlEventTouchUpInside];
     if (![bottomButtons containsObject:buttonId])
         [bottomButtons addObject:buttonId];
-    [self addSubview:button];
+    addBottomButton(self, button);
     return button;
 }
 
@@ -267,6 +291,16 @@ static void sortButtons(NSMutableArray <NSString *> *buttons) {
     return self;
 }
 
+// 21.51.1: init → initWithParentResponder:
+- (id)initWithParentResponder:(id)parentResponder {
+    self = %orig;
+    @try {
+        self.overlayButtons = createOverlayButtons(NO, self);
+        sortButtons(bottomButtons);
+    } @catch (id ex) {}
+    return self;
+}
+
 %new(@@:@)
 - (UIImage *)buttonImage:(NSString *)tweakId {
     return nil;
@@ -343,7 +377,10 @@ static void sortButtons(NSMutableArray <NSString *> *buttons) {
 - (void)layoutSubviews {
     %orig;
     CGFloat multiFeedWidth = [self respondsToSelector:@selector(multiFeedElementView)] ? [self multiFeedElementView].frame.size.width : 0;
-    YTQTMButton *enter = [self enterFullscreenButton];
+    UIView *peekableView = [self peekableView];
+    BOOL grouped = NO;
+    // 21.51.1 removed enter/exitFullscreenButton; both states share one view in the right icons group
+    YTQTMButton *enter = [self respondsToSelector:@selector(enterFullscreenButton)] ? [self enterFullscreenButton] : nil;
     CGFloat cornerRadius = enter.layer.cornerRadius;
     CGFloat fullscreenButtonWidth = 0;
     CGFloat fullscreenImageWidth = 0;
@@ -353,18 +390,34 @@ static void sortButtons(NSMutableArray <NSString *> *buttons) {
         fullscreenButtonWidth = frame.size.width;
         fullscreenImageWidth = enter.currentImage.size.width;
     } else {
-        YTQTMButton *exit = [self exitFullscreenButton];
+        YTQTMButton *exit = [self respondsToSelector:@selector(exitFullscreenButton)] ? [self exitFullscreenButton] : nil;
         if ([exit yt_isVisible]) {
             cornerRadius = exit.layer.cornerRadius;
             frame = exit.frame;
             fullscreenButtonWidth = frame.size.width;
             fullscreenImageWidth = exit.currentImage.size.width;
+        } else if ([self respondsToSelector:@selector(enterExitFullscreenButton)]) {
+            YTEnterExitFullscreenButtonView *enterExit = [self enterExitFullscreenButton];
+            UIView *group = enterExit.superview;
+            if (group && [enterExit yt_isVisible]) {
+                // The buttons below live in peekableView while fullscreen, so measure in that space
+                UIView *host = self.layout == 3 ? peekableView : self;
+                [group layoutIfNeeded];
+                grouped = YES;
+                cornerRadius = enterExit.layer.cornerRadius;
+                frame = [group convertRect:enterExit.frame toView:host];
+                fullscreenButtonWidth = frame.size.width;
+                fullscreenImageWidth = [enterExit enterExitFullscreenButton].currentImage.size.width;
+                // Mute and multiview sit left of the fullscreen button in the same group
+                multiFeedWidth = CGRectGetMinX(frame) - CGRectGetMinX([group convertRect:group.bounds toView:host]);
+            }
         }
     }
-    if (CGRectIsEmpty(frame) || frame.origin.x <= 0 || frame.origin.y < -4) return;
+    // The group may sit slightly above the container's top edge
+    if (CGRectIsEmpty(frame) || frame.origin.x <= 0 || (!grouped && frame.origin.y < -4)) return;
     CGFloat gap = fullscreenButtonWidth > fullscreenImageWidth ? 12 : fullscreenButtonWidth;
     frame.origin.x -= gap + multiFeedWidth + fullscreenButtonWidth;
-    UIView *peekableView = [self peekableView];
+    CGFloat leftmostX = CGFLOAT_MAX;
     for (NSString *name in bottomButtons) {
         if (UseBottomButton(name)) {
             YTQTMButton *button = self.overlayButtons[name];
@@ -377,15 +430,17 @@ static void sortButtons(NSMutableArray <NSString *> *buttons) {
             if (self.layout != 3 && button.superview == peekableView) {
                 [button removeFromSuperview];
                 [frostedGlassView removeFromSuperview];
-                [self addSubview:button];
+                addBottomButton(self, button);
             }
             button.layer.cornerRadius = cornerRadius;
             maybeApplyToView(frostedGlassView, button);
             button.frame = frame;
+            leftmostX = frame.origin.x;
             frame.origin.x -= frame.size.width + gap;
             if (frame.origin.x < 0) frame.origin.x = 0;
         }
     }
+    if (leftmostX != CGFLOAT_MAX) shortenChapterTitle(self, leftmostX);
 }
 
 %end

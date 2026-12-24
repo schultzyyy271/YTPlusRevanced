@@ -2,14 +2,18 @@
 // Adapted from YTLite open-source by dayanch96, modded by Schultzy.
 
 #import "YTPlus.h"
+#import "ChannelManager.h"
+#import "VideoManager.h"
+#import "WordManager.h"
 
 @interface YTSettingsGroupData : NSObject
 @property (nonatomic, assign) NSInteger type;
 - (NSArray <NSNumber *> *)orderedCategories;
 @end
 
-@interface YTSettingsSectionItem (BrokenToggle)
+@interface YTSettingsSectionItem (YTPlus)
 @property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, assign) BOOL on;
 @end
 
 @interface YTSettingsSectionItemManager (YTPlus)
@@ -45,7 +49,43 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.galacticdev.isponsorblockprefs.changed"), NULL, NULL, YES);
 }
 
+// A blocked Gonerino entry. Off unblocks it, on blocks it again.
+static YTSettingsSectionItem *YTPBlockRow(NSString *title, NSString *detail, void (^setBlocked)(BOOL blocked)) {
+    return [%c(YTSettingsSectionItem) switchItemWithTitle:title
+        titleDescription:detail
+        accessibilityIdentifier:@"YTPlusSectionItem"
+        switchOn:YES
+        switchBlock:^BOOL(YTSettingsCell *cell, BOOL enabled) {
+            setBlocked(enabled);
+            return YES;
+        }
+        settingItemId:0];
+}
+
+static void YTPCloseApp(void) {
+    [[UIApplication sharedApplication] performSelector:@selector(suspend)];
+    [NSThread sleepForTimeInterval:1.0];
+    exit(0);
+}
+
 // ─── Inject YTPlus section into settings ─────────────────────────────────────
+
+// YouTube reads the item's `on` whenever it configures a cell but never updates it after a tap, so
+// a switch scrolled out of view would come back in its old position.
+%hook YTSettingsSectionItem
++ (id)switchItemWithTitle:(NSString *)title titleDescription:(NSString *)description accessibilityIdentifier:(NSString *)identifier switchOn:(BOOL)on switchBlock:(BOOL (^)(YTSettingsCell *, BOOL))block settingItemId:(int)itemId {
+    if (![identifier isEqualToString:@"YTPlusSectionItem"]) return %orig;
+    __block __weak YTSettingsSectionItem *weakItem = nil;
+    BOOL (^tracked)(YTSettingsCell *, BOOL) = ^BOOL(YTSettingsCell *cell, BOOL enabled) {
+        BOOL accepted = block(cell, enabled);
+        if (accepted) weakItem.on = enabled;
+        return accepted;
+    };
+    YTSettingsSectionItem *item = %orig(title, description, identifier, on, tracked, itemId);
+    weakItem = item;
+    return item;
+}
+%end
 
 %hook YTAppSettingsPresentationData
 + (NSArray *)settingsCategoryOrder {
@@ -110,25 +150,25 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
     Class YTSettingsSectionItemClass = %c(YTSettingsSectionItem);
 
     NSString *descKey = [NSString stringWithFormat:@"%@Desc", title];
+    NSString *description = LOC(descKey);
+    __block __weak YTSettingsSectionItem *weakItem = nil;
     YTSettingsSectionItem *item = [YTSettingsSectionItemClass switchItemWithTitle:LOC(title)
-        titleDescription:LOC(descKey)
+        titleDescription:[description isEqualToString:descKey] ? nil : description
         accessibilityIdentifier:@"YTPlusSectionItem"
         switchOn:ytpBool(key)
         switchBlock:^BOOL(YTSettingsCell *cell, BOOL enabled) {
-            if ([key isEqualToString:@"shortsOnlyMode"]) {
-                BOOL enabledCopy = enabled;
-                YTSettingsCell *cellCopy = cell;
-                __block YTAlertView *alertView = [%c(YTAlertView) confirmationDialogWithAction:^{
-                    ytpSetBool(enabledCopy, @"shortsOnlyMode");
+            if (enabled && [key isEqualToString:@"shortsOnlyMode"]) {
+                YTAlertView *alertView = [%c(YTAlertView) confirmationDialogWithAction:^{
+                    ytpSetBool(YES, @"shortsOnlyMode");
+                    weakItem.on = YES;
+                    [cell setSwitchOn:YES animated:YES];
                 }
                 actionTitle:LOC(@"Yes")
-                cancelAction:^{
-                    [cellCopy setSwitchOn:!enabledCopy animated:YES];
-                }
                 cancelTitle:LOC(@"No")];
                 alertView.title = LOC(@"Warning");
                 alertView.subtitle = LOC(@"ShortsOnlyWarning");
                 [alertView show];
+                return NO;   // the switch stays off until confirmed
             } else {
                 ytpSetBool(enabled, key);
                 if ([key isEqualToString:@"noAds"]) {
@@ -147,6 +187,7 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
             return YES;
         }
         settingItemId:0];
+    weakItem = item;
 
     return item;
 }
@@ -270,6 +311,15 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                         return YES;
                     }
                     settingItemId:0],
+                [item itemWithTitle:@"Categories, Colours and More"
+                    titleDescription:@"Which segments to skip, minimum length, notice duration, whitelist, user ID, API server"
+                    accessibilityIdentifier:@"YTPlusSectionItem"
+                    detailTextBlock:^NSString *{ return @">"; }
+                    selectBlock:^BOOL(YTSettingsCell *c, NSUInteger a) {
+                        UIViewController *controller = [[NSClassFromString(@"SponsorBlockSettingsController") alloc] init];
+                        [settingsVC presentViewController:[[UINavigationController alloc] initWithRootViewController:controller] animated:YES completion:nil];
+                        return YES;
+                    }],
             ];
             YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc]
                 initWithNavTitle:@"iSponsorBlock" pickerSectionTitle:nil rows:isbRows
@@ -308,8 +358,18 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                 }
                 settingItemId:0]];
 
-            [pipRows addObject:[item switchItemWithTitle:@"PiP Button in Tab Bar"
-                titleDescription:@"Show PiP button in the tab bar"
+            [pipRows addObject:[item switchItemWithTitle:@"Place Player Button at the Bottom"
+                titleDescription:@"Next to the fullscreen button instead of the top row"
+                accessibilityIdentifier:@"YTPlusSectionItem"
+                switchOn:[[NSUserDefaults standardUserDefaults] integerForKey:@"YTVideoOverlay-YouPiP-Position"] == 1
+                switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
+                    [[NSUserDefaults standardUserDefaults] setInteger:enabled ? 1 : 0 forKey:@"YTVideoOverlay-YouPiP-Position"];
+                    return YES;
+                }
+                settingItemId:0]];
+
+            [pipRows addObject:[item switchItemWithTitle:@"PiP Button Under the Video"
+                titleDescription:@"Show a PiP button in the row with Like, Share and Remix"
                 accessibilityIdentifier:@"YTPlusSectionItem"
                 switchOn:[[NSUserDefaults standardUserDefaults] boolForKey:@"PiPActivationMethod2Key"]
                 switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
@@ -338,7 +398,9 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                 }
                 settingItemId:0]];
 
-            [pipRows addObject:[item switchItemWithTitle:@"Legacy PiP Mode"
+            // Needs a player initialiser that 21.51.1 no longer has
+            if ([%c(MLAVPlayer) instancesRespondToSelector:@selector(initWithVideo:playerConfig:stickySettings:externalPlaybackActive:)])
+                [pipRows addObject:[item switchItemWithTitle:@"Legacy PiP Mode"
                 titleDescription:@"Use iOS 13-era PiP implementation"
                 accessibilityIdentifier:@"YTPlusSectionItem"
                 switchOn:[[NSUserDefaults standardUserDefaults] boolForKey:@"CompatibilityModeKey"]
@@ -515,7 +577,7 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                     settingItemId:0],
 
                 [item switchItemWithTitle:@"Force All VP9"
-                    titleDescription:@"Use VP9 streams for every video regardless of resolution"
+                    titleDescription:@"Also use VP9/AV1 at 1080p and below. Only works together with Disable Server ABR"
                     accessibilityIdentifier:@"YTPlusSectionItem"
                     switchOn:[ud boolForKey:@"AllVP9"]
                     switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
@@ -530,36 +592,6 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                     switchOn:[ud boolForKey:@"DisableServerABR"]
                     switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
                         [ud setBool:enabled forKey:@"DisableServerABR"];
-                        return YES;
-                    }
-                    settingItemId:0],
-
-                [item switchItemWithTitle:@"Skip Loop Filter"
-                    titleDescription:@"Skip the VP9 loop filter for faster decoding (lower quality)"
-                    accessibilityIdentifier:@"YTPlusSectionItem"
-                    switchOn:[ud boolForKey:@"VP9SkipLoopFilter"]
-                    switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                        [ud setBool:enabled forKey:@"VP9SkipLoopFilter"];
-                        return YES;
-                    }
-                    settingItemId:0],
-
-                [item switchItemWithTitle:@"Loop Filter Optimisation"
-                    titleDescription:@"Enable VP9 loop filter optimisation for better performance"
-                    accessibilityIdentifier:@"YTPlusSectionItem"
-                    switchOn:[ud boolForKey:@"VP9LoopFilterOptimization"]
-                    switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                        [ud setBool:enabled forKey:@"VP9LoopFilterOptimization"];
-                        return YES;
-                    }
-                    settingItemId:0],
-
-                [item switchItemWithTitle:@"Row Threading"
-                    titleDescription:@"Enable multi-threaded row-based VP9 decoding"
-                    accessibilityIdentifier:@"YTPlusSectionItem"
-                    switchOn:[ud boolForKey:@"VP9RowThreading"]
-                    switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                        [ud setBool:enabled forKey:@"VP9RowThreading"];
                         return YES;
                     }
                     settingItemId:0],
@@ -588,6 +620,15 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                     switchOn:[[NSUserDefaults standardUserDefaults] boolForKey:@"YouQuality"]
                     switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
                         [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"YouQuality"];
+                        return YES;
+                    }
+                    settingItemId:0],
+                [item switchItemWithTitle:@"Place Button at the Bottom"
+                    titleDescription:@"Next to the fullscreen button instead of the top row"
+                    accessibilityIdentifier:@"YTPlusSectionItem"
+                    switchOn:[[NSUserDefaults standardUserDefaults] integerForKey:@"YTVideoOverlay-YouQuality-Position"] == 1
+                    switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
+                        [[NSUserDefaults standardUserDefaults] setInteger:enabled ? 1 : 0 forKey:@"YTVideoOverlay-YouQuality-Position"];
                         return YES;
                     }
                     settingItemId:0],
@@ -642,6 +683,72 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"GonerinoMightLike"];
                     return YES;
                 } settingItemId:0]];
+
+            [gonRows addObject:[item itemWithTitle:@"Add Blocked Keyword"
+                titleDescription:@"Hide feed videos whose title or channel contains it"
+                accessibilityIdentifier:@"YTPlusSectionItem"
+                detailTextBlock:nil
+                selectBlock:^BOOL(YTSettingsCell *c, NSUInteger a) {
+                    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Add Blocked Keyword" message:nil preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addTextFieldWithConfigurationHandler:nil];
+                    __weak UIAlertController *weakAlert = alert;
+                    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"Add" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                        NSString *word = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                        [[WordManager sharedInstance] addBlockedWord:word];
+                    }]];
+                    [settingsVC presentViewController:alert animated:YES completion:nil];
+                    return YES;
+                }]];
+
+            void (^openList)(NSString *, NSArray *) = ^(NSString *title, NSArray *entries) {
+                if (entries.count == 0) {
+                    [[%c(YTToastResponderEvent) eventWithMessage:@"Nothing blocked yet" firstResponder:[self parentResponder]] send];
+                    return;
+                }
+                YTSettingsPickerViewController *list = [[%c(YTSettingsPickerViewController) alloc]
+                    initWithNavTitle:title pickerSectionTitle:nil rows:entries
+                    selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
+                [settingsVC pushViewController:list];
+            };
+            [gonRows addObject:[item itemWithTitle:@"Blocked Keywords"
+                accessibilityIdentifier:@"YTPlusSectionItem"
+                detailTextBlock:^NSString *{ return @([WordManager sharedInstance].blockedWords.count).stringValue; }
+                selectBlock:^BOOL(YTSettingsCell *c, NSUInteger a) {
+                    NSMutableArray *entries = [NSMutableArray array];
+                    for (NSString *word in [[WordManager sharedInstance].blockedWords sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)])
+                        [entries addObject:YTPBlockRow(word, nil, ^(BOOL blocked) {
+                            blocked ? [[WordManager sharedInstance] addBlockedWord:word] : [[WordManager sharedInstance] removeBlockedWord:word];
+                        })];
+                    openList(@"Blocked Keywords", entries);
+                    return YES;
+                }]];
+            [gonRows addObject:[item itemWithTitle:@"Blocked Channels"
+                accessibilityIdentifier:@"YTPlusSectionItem"
+                detailTextBlock:^NSString *{ return @([ChannelManager sharedInstance].blockedChannels.count).stringValue; }
+                selectBlock:^BOOL(YTSettingsCell *c, NSUInteger a) {
+                    NSMutableArray *entries = [NSMutableArray array];
+                    for (NSString *channel in [[ChannelManager sharedInstance].blockedChannels sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)])
+                        [entries addObject:YTPBlockRow(channel, nil, ^(BOOL blocked) {
+                            blocked ? [[ChannelManager sharedInstance] addBlockedChannel:channel] : [[ChannelManager sharedInstance] removeBlockedChannel:channel];
+                        })];
+                    openList(@"Blocked Channels", entries);
+                    return YES;
+                }]];
+            [gonRows addObject:[item itemWithTitle:@"Blocked Videos"
+                accessibilityIdentifier:@"YTPlusSectionItem"
+                detailTextBlock:^NSString *{ return @([VideoManager sharedInstance].blockedVideos.count).stringValue; }
+                selectBlock:^BOOL(YTSettingsCell *c, NSUInteger a) {
+                    NSMutableArray *entries = [NSMutableArray array];
+                    for (NSDictionary *video in [VideoManager sharedInstance].blockedVideos) {
+                        NSString *videoID = video[@"id"], *title = video[@"title"], *channel = video[@"channel"];
+                        [entries addObject:YTPBlockRow(title.length ? title : videoID, channel, ^(BOOL blocked) {
+                            blocked ? [[VideoManager sharedInstance] addBlockedVideo:videoID title:title channel:channel] : [[VideoManager sharedInstance] removeBlockedVideo:videoID];
+                        })];
+                    }
+                    openList(@"Blocked Videos", entries);
+                    return YES;
+                }]];
             YTSettingsPickerViewController *gPicker = [[%c(YTSettingsPickerViewController) alloc]
                 initWithNavTitle:@"Gonerino" pickerSectionTitle:nil rows:gonRows
                 selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
@@ -650,37 +757,16 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
         }];
     [rows addObject:gonerino];
 
-    // ── 8. VolumeBoostYT ─────────────────────────────────────────────────────
-    YTSettingsSectionItem *volBoost = [item itemWithTitle:@"VolumeBoostYT"
-        accessibilityIdentifier:@"YTPlusSectionItem"
-        detailTextBlock:^NSString *{
-            return [[NSUserDefaults standardUserDefaults] boolForKey:@"VolumeBoostYTEnabled"] ? @"On" : @"Off";
-        }
-        selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger arg1) {
-            NSMutableArray *vbRows = [NSMutableArray array];
-            [vbRows addObject:[item switchItemWithTitle:@"Enable Volume Boost"
-                titleDescription:@"Swipe right edge to boost volume beyond 100%"
-                accessibilityIdentifier:@"YTPlusSectionItem"
-                switchOn:[[NSUserDefaults standardUserDefaults] boolForKey:@"VolumeBoostYTEnabled"]
-                switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"VolumeBoostYTEnabled"];
-                    return YES;
-                } settingItemId:0]];
-            YTSettingsPickerViewController *vbPicker = [[%c(YTSettingsPickerViewController) alloc]
-                initWithNavTitle:@"VolumeBoostYT" pickerSectionTitle:nil rows:vbRows
-                selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
-            [settingsVC pushViewController:vbPicker];
-            return YES;
-        }];
-    [rows addObject:volBoost];
-
-    // ── 9. YTweaks ───────────────────────────────────────────────────────────
+    // ── 8. YTweaks ───────────────────────────────────────────────────────────
     YTSettingsSectionItem *ytweaks = [item itemWithTitle:@"YTweaks"
         accessibilityIdentifier:@"YTPlusSectionItem"
         detailTextBlock:^NSString *{ return @">"; }
         selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger arg1) {
             NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
             NSMutableArray *ytRows = [NSMutableArray array];
+            __block __weak YTSettingsPickerViewController *weakPicker = nil;
+            // The rows showing the chosen value belong to this picker, not to settingsVC
+            void (^refreshRows)(void) = ^{ [(id)[weakPicker valueForKey:@"_collectionViewController"] performSelector:@selector(reloadData)]; };
 
             // Night Mode — uses integer key "nightMode_level" (0=Off,1=Low,2=Med,3=High,4=Max)
             NSArray *nightLabels = @[@"Off", @"Low", @"Medium", @"High", @"Maximum"];
@@ -695,7 +781,8 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                     [nightLabels enumerateObjectsUsingBlock:^(NSString *label, NSUInteger i, BOOL *stop) {
                         [nightRows addObject:[item checkmarkItemWithTitle:label titleDescription:nil selectBlock:^BOOL(YTSettingsCell *nc, NSUInteger idx) {
                             [ud setInteger:(NSInteger)idx forKey:@"nightMode_level"];
-                            [settingsVC reloadData];
+                            [[NSNotificationCenter defaultCenter] postNotificationName:@"YTWKSNightModeChanged" object:nil];
+                            refreshRows();
                             return YES;
                         }]];
                     }];
@@ -709,7 +796,7 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
             // Force Fullscreen — uses integer key "fullscreen_mode" (0=Off, 1=Left, 2=Right)
             NSArray *fsLabels = @[@"Off", @"Landscape Left", @"Landscape Right"];
             [ytRows addObject:[item itemWithTitle:@"Force Fullscreen"
-                titleDescription:@"Always open videos in fullscreen landscape"
+                titleDescription:@"Lock fullscreen to one landscape direction"
                 accessibilityIdentifier:@"YTPlusSectionItem"
                 detailTextBlock:^NSString *{
                     NSInteger mode = [ud integerForKey:@"fullscreen_mode"];
@@ -720,7 +807,7 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                     [fsLabels enumerateObjectsUsingBlock:^(NSString *label, NSUInteger i, BOOL *stop) {
                         [fsRows addObject:[item checkmarkItemWithTitle:label titleDescription:nil selectBlock:^BOOL(YTSettingsCell *fc, NSUInteger idx) {
                             [ud setInteger:(NSInteger)idx forKey:@"fullscreen_mode"];
-                            [settingsVC reloadData];
+                            refreshRows();
                             return YES;
                         }]];
                     }];
@@ -743,7 +830,7 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
 
             // Virtual Bezel — uses bool key "virtualBezel_enabled"
             [ytRows addObject:[item switchItemWithTitle:@"Virtual Bezel"
-                titleDescription:@"Show a virtual device bezel around the video"
+                titleDescription:@"Ignore touches at the left and right edges in landscape"
                 accessibilityIdentifier:@"YTPlusSectionItem"
                 switchOn:[ud boolForKey:@"virtualBezel_enabled"]
                 switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
@@ -764,32 +851,11 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
             YTSettingsPickerViewController *ytPicker = [[%c(YTSettingsPickerViewController) alloc]
                 initWithNavTitle:@"YTweaks" pickerSectionTitle:nil rows:ytRows
                 selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
+            weakPicker = ytPicker;
             [settingsVC pushViewController:ytPicker];
             return YES;
         }];
     [rows addObject:ytweaks];
-
-    // ── 10. YTABConfig ───────────────────────────────────────────────────────
-    YTSettingsSectionItem *ytabconfig = [item itemWithTitle:@"A/B Config"
-        accessibilityIdentifier:@"YTPlusSectionItem"
-        detailTextBlock:^NSString *{ return @">"; }
-        selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger arg1) {
-            NSMutableArray *abRows = [NSMutableArray array];
-            [abRows addObject:[item switchItemWithTitle:@"Enable A/B Override"
-                titleDescription:@"Override YouTube A/B experiment flags"
-                accessibilityIdentifier:@"YTPlusSectionItem"
-                switchOn:[[NSUserDefaults standardUserDefaults] boolForKey:@"YTABConfigEnabled"]
-                switchBlock:^BOOL(YTSettingsCell *c, BOOL enabled) {
-                    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"YTABConfigEnabled"];
-                    return YES;
-                } settingItemId:0]];
-            YTSettingsPickerViewController *abPicker = [[%c(YTSettingsPickerViewController) alloc]
-                initWithNavTitle:@"A/B Config" pickerSectionTitle:nil rows:abRows
-                selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
-            [settingsVC pushViewController:abPicker];
-            return YES;
-        }];
-    [rows addObject:ytabconfig];
 
     YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc]
         initWithNavTitle:@"Tweaks" pickerSectionTitle:nil rows:rows
@@ -801,13 +867,14 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
 - (void)updateYTPlusSectionWithEntry:(id)entry {
     NSMutableArray *sectionItems = [NSMutableArray array];
     Class item = %c(YTSettingsSectionItem);
-    YTSettingsViewController *settingsVC = nil;
+    YTSettingsViewController *vc = nil;
     for (NSString *key in @[@"_settingsViewControllerDelegate", @"_dataDelegate", @"_delegate"]) {
-        @try { settingsVC = [self valueForKey:key]; } @catch (...) { settingsVC = nil; }
-        if (settingsVC && [settingsVC isKindOfClass:%c(YTSettingsViewController)]) break;
-        settingsVC = nil;
+        @try { vc = [self valueForKey:key]; } @catch (...) { vc = nil; }
+        if (vc && [vc isKindOfClass:%c(YTSettingsViewController)]) break;
+        vc = nil;
     }
-    if (!settingsVC) return;
+    if (!vc) return;
+    __weak YTSettingsViewController *settingsVC = vc;   // it owns the rows, whose blocks use it
 
     YTSettingsSectionItem *space = [item itemWithTitle:nil accessibilityIdentifier:@"YTPlusSectionItem" detailTextBlock:nil selectBlock:nil];
 
@@ -873,7 +940,8 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
             NSArray *rows = @[
                 [self switchWithTitle:@"HideAutoplay" key:@"hideAutoplay"],
                 [self switchWithTitle:@"HideSubs" key:@"hideSubs"],
-                [self switchWithTitle:@"NoHUDMsgs" key:@"noHUDMsgs"],
+                [self switchWithTitle:@"NoHudMsgs" key:@"noHUDMsgs"],
+                [self switchWithTitle:@"NoPromotionCards" key:@"noPromotionCards"],
                 [self switchWithTitle:@"HidePrevNext" key:@"hidePrevNext"],
                 [self switchWithTitle:@"ReplacePrevNext" key:@"replacePrevNext"],
                 [self switchWithTitle:@"NoDarkBg" key:@"noDarkBg"],
@@ -904,12 +972,15 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                 [self switchWithTitle:@"NoTwoFingerSnapToChapter" key:@"noTwoFingerSnapToChapter"],
                 [self switchWithTitle:@"PauseOnOverlay" key:@"pauseOnOverlay"],
                 [self switchWithTitle:@"RedProgressBar" key:@"redProgressBar"],
-                [self switchWithTitle:@"NoPlayerRemixButton" key:@"noPlayerRemixButton"],
-                [self switchWithTitle:@"NoPlayerClipButton" key:@"noPlayerClipButton"],
+                [self switchWithTitle:@"NoFreeZoom" key:@"noFreeZoom"],
+                [self switchWithTitle:@"StockVolumeHUD" key:@"stockVolumeHUD"],
+                [self switchWithTitle:@"CopyVideoInfo" key:@"copyVideoInfo"],
+                [self switchWithTitle:@"PlayerNoRemix" key:@"noPlayerRemixButton"],
+                [self switchWithTitle:@"PlayerNoClip" key:@"noPlayerClipButton"],
                 [self switchWithTitle:@"DownloadManager" key:@"downloadManager"],
                 [self switchWithTitle:@"SaveToPhotos" key:@"downloadSaveToPhotos"],
-                [self switchWithTitle:@"PreferDRCAudio" key:@"downloadPreferDRC"],
-                [self switchWithTitle:@"NoPlayerDownloadButton" key:@"noPlayerDownloadButton"],
+                [self switchWithTitle:@"AudioDRC" key:@"downloadPreferDRC"],
+                [self switchWithTitle:@"PlayerNoDownload" key:@"noPlayerDownloadButton"],
                 [self switchWithTitle:@"NoHints" key:@"noHints"],                [self switchWithTitle:@"AutoFullscreen" key:@"autoFullscreen"],
                 [self switchWithTitle:@"ExitFullscreen" key:@"exitFullscreen"],
                 [self switchWithTitle:@"NoDoubleTap2Seek" key:@"noDoubleTapToSeek"]
@@ -933,22 +1004,23 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                 [self switchWithTitle:@"HideShorts" key:@"hideShorts"],
                 [self switchWithTitle:@"ShortsProgress" key:@"shortsProgress"],
                 [self switchWithTitle:@"PinchToFullscreenShorts" key:@"pinchToFullscreenShorts"],
-                [self switchWithTitle:@"ShortsToRegular" key:@"shortsToRegular"],                [self switchWithTitle:@"HideShortsLogo" key:@"hideShortsLogo"],
+                [self switchWithTitle:@"ShortsToRegular" key:@"shortsToRegular"],
+                [self brokenSwitchWithTitle:LOC(@"HideShortsLogo") key:@"hideShortsLogo"],
                 [self switchWithTitle:@"HideShortsSearch" key:@"hideShortsSearch"],
-                [self switchWithTitle:@"HideShortsCamera" key:@"hideShortsCamera"],
+                [self brokenSwitchWithTitle:LOC(@"HideShortsCamera") key:@"hideShortsCamera"],
                 [self switchWithTitle:@"HideShortsMore" key:@"hideShortsMore"],
-                [self switchWithTitle:@"HideShortsSubscriptions" key:@"hideShortsSubscriptions"],
+                [self switchWithTitle:@"HideCarouselSub" key:@"hideShortsSubscriptions"],
                 [self switchWithTitle:@"HideShortsLike" key:@"hideShortsLike"],
                 [self switchWithTitle:@"HideShortsDislike" key:@"hideShortsDislike"],
                 [self switchWithTitle:@"HideShortsComments" key:@"hideShortsComments"],
                 [self switchWithTitle:@"HideShortsRemix" key:@"hideShortsRemix"],
                 [self switchWithTitle:@"HideShortsShare" key:@"hideShortsShare"],
-                [self brokenSwitchWithTitle:@"HideShortsAvatars ⚠️" key:@"hideShortsAvatars"],
+                [self brokenSwitchWithTitle:LOC(@"HideShortsAvatars") key:@"hideShortsAvatars"],
                 [self switchWithTitle:@"HideShortsThanks" key:@"hideShortsThanks"],
                 [self switchWithTitle:@"HideShortsSource" key:@"hideShortsSource"],
-                [self switchWithTitle:@"HideShortsChannelName" key:@"hideShortsChannelName"],
+                [self switchWithTitle:@"HideShortsUsername" key:@"hideShortsChannelName"],
                 [self switchWithTitle:@"HideShortsDescription" key:@"hideShortsDescription"],
-                [self switchWithTitle:@"HideShortsAudioTrack" key:@"hideShortsAudioTrack"],
+                [self switchWithTitle:@"HideShortsAudio" key:@"hideShortsAudioTrack"],
                 [self switchWithTitle:@"NoPromotionCards" key:@"hideShortsPromoCards"]
             ];
             YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc]
@@ -1089,7 +1161,11 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
                 [self switchWithTitle:@"NoContinueWatching" key:@"noContinueWatching"],
                 [self switchWithTitle:@"NoSearchHistory" key:@"noSearchHistory"],
                 [self switchWithTitle:@"NoRelatedWatchNexts" key:@"noRelatedWatchNexts"],
-                [self switchWithTitle:@"StickSortComments" key:@"stickSortComments"],                [self switchWithTitle:@"PlaylistOldMinibar" key:@"playlistOldMinibar"],            ];
+                [self switchWithTitle:@"StickSortComments" key:@"stickSortComments"],
+                [self switchWithTitle:@"HideSortComments" key:@"hideSortComments"],
+                [self switchWithTitle:@"DisableRTL" key:@"disableRTL"],
+                [self brokenSwitchWithTitle:LOC(@"PlaylistOldMinibar") key:@"playlistOldMinibar"],
+            ];
             YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc]
                 initWithNavTitle:LOC(@"Other") pickerSectionTitle:nil rows:rows
                 selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
@@ -1193,7 +1269,7 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
     [sectionItems addObject:cellQ];
 
     // ── Startup tab ───────────────────────────────────────────────────────────
-    NSArray *tabLabels = @[LOC(@"Home"), LOC(@"Explore"), LOC(@"ShortsTab"), LOC(@"Subscriptions"), LOC(@"Library")];
+    NSArray *tabLabels = @[LOC(@"FEwhat_to_watch"), LOC(@"FEexplore"), LOC(@"FEshorts"), LOC(@"FEsubscriptions"), LOC(@"FElibrary")];
     YTSettingsSectionItem *startup = [item itemWithTitle:LOC(@"Startup")
         accessibilityIdentifier:@"YTPlusSectionItem"
         detailTextBlock:^NSString *{ return tabLabels[ytpInt(@"pivotIndex")]; }
@@ -1201,10 +1277,10 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
             NSMutableArray *rows = [NSMutableArray array];
             [tabLabels enumerateObjectsUsingBlock:^(NSString *title, NSUInteger i, BOOL *stop) {
                 [rows addObject:[item checkmarkItemWithTitle:title titleDescription:nil selectBlock:^BOOL(YTSettingsCell *c, NSUInteger idx) {
-                    if (([title isEqualToString:LOC(@"Explore")] && !ytpBool(@"reExplore") && !ytpBool(@"addExplore")) ||
-                        ([title isEqualToString:LOC(@"ShortsTab")] && ytpBool(@"removeShorts")) ||
-                        ([title isEqualToString:LOC(@"Subscriptions")] && ytpBool(@"removeSubscriptions")) ||
-                        ([title isEqualToString:LOC(@"Library")] && ytpBool(@"removeLibrary"))) {
+                    if ((i == 1 && !ytpBool(@"reExplore") && !ytpBool(@"addExplore")) ||
+                        (i == 2 && (ytpBool(@"removeShorts") || ytpBool(@"reExplore"))) ||
+                        (i == 3 && ytpBool(@"removeSubscriptions")) ||
+                        (i == 4 && ytpBool(@"removeLibrary"))) {
                         YTAlertView *alertView = [%c(YTAlertView) infoDialog];
                         alertView.title = LOC(@"Warning");
                         alertView.subtitle = LOC(@"TabIsHidden");
@@ -1253,15 +1329,38 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
         detailTextBlock:^NSString *{ return @(OS_STRINGIFY(TWEAK_VERSION)); }
         selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger arg1) {
             NSArray *rows = @[
+                [item itemWithTitle:LOC(@"ExportPreferences") titleDescription:LOC(@"ExportPreferencesDesc")
+                    accessibilityIdentifier:@"YTPlusSectionItem"
+                    detailTextBlock:nil
+                    selectBlock:^BOOL(YTSettingsCell *c, NSUInteger a) {
+                        [UIPasteboard generalPasteboard].string = [YTPUserDefaults exportedSettings];
+                        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:[self parentResponder]] send];
+                        return YES;
+                    }],
+                [item itemWithTitle:LOC(@"ImportPreferences") titleDescription:LOC(@"ImportPreferencesDesc")
+                    accessibilityIdentifier:@"YTPlusSectionItem"
+                    detailTextBlock:nil
+                    selectBlock:^BOOL(YTSettingsCell *c, NSUInteger a) {
+                        YTAlertView *alertView = [%c(YTAlertView) confirmationDialogWithAction:^{
+                            if ([YTPUserDefaults importSettings:[UIPasteboard generalPasteboard].string])
+                                YTPCloseApp();
+                            else
+                                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Error.FailedToImport") firstResponder:[self parentResponder]] send];
+                        }
+                        actionTitle:LOC(@"Yes")
+                        cancelTitle:LOC(@"No")];
+                        alertView.title = LOC(@"Warning");
+                        alertView.subtitle = LOC(@"ImportClipboardMessage");
+                        [alertView show];
+                        return YES;
+                    }],
                 [item itemWithTitle:LOC(@"ResetSettings") titleDescription:nil
                     accessibilityIdentifier:@"YTPlusSectionItem"
                     detailTextBlock:nil
                     selectBlock:^BOOL(YTSettingsCell *c, NSUInteger a) {
                         YTAlertView *alertView = [%c(YTAlertView) confirmationDialogWithAction:^{
                             [YTPUserDefaults resetUserDefaults];
-                            [[UIApplication sharedApplication] performSelector:@selector(suspend)];
-                            [NSThread sleepForTimeInterval:1.0];
-                            exit(0);
+                            YTPCloseApp();
                         }
                         actionTitle:LOC(@"Yes")
                         cancelTitle:LOC(@"No")];
@@ -1279,14 +1378,6 @@ static void ISBSetPref(NSString *plistPath, NSString *key, BOOL value) {
         }];
     [sectionItems addObject:version];
 
-    // setSectionItems must be called on the YTSettingsViewController (the data delegate).
-    YTSettingsViewController *vc = nil;
-    for (NSString *key in @[@"_settingsViewControllerDelegate", @"_dataDelegate", @"_delegate"]) {
-        @try { vc = [self valueForKey:key]; } @catch (...) { vc = nil; }
-        if (vc && [vc isKindOfClass:%c(YTSettingsViewController)]) break;
-        vc = nil;
-    }
-    if (!vc) return;
     BOOL isNew = [vc respondsToSelector:@selector(setSectionItems:forCategory:title:icon:titleDescription:headerHidden:)];
     if (isNew) {
         YTIIcon *icon = [%c(YTIIcon) new];

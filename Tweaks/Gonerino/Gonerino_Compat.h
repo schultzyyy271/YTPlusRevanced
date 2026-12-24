@@ -247,6 +247,8 @@ NS_ASSUME_NONNULL_BEGIN
 #define Util_DEFINED
 @interface Util : NSObject
 + (BOOL)nodeContainsBlockedVideo:(nonnull id)node;
++ (nullable id)playerNodeInNode:(nonnull id)node;
++ (nullable NSString *)channelNameInNode:(nonnull id)node;
 + (nonnull UIImage *)createBlockChannelIconWithSize:(CGSize)size;
 + (nonnull UIImage *)createBlockVideoIconWithSize:(CGSize)size;
 + (void)extractVideoInfoFromNode:(nonnull id)node completion:(void (^ _Nonnull)(NSString * _Nullable, NSString * _Nullable, NSString * _Nullable))completion;
@@ -279,6 +281,16 @@ NS_ASSUME_NONNULL_BEGIN
 // NSObject subnodes category (node is typed `id`, needs subnodes method)
 @interface NSObject (GonerinoNode)
 - (nullable NSArray *)subnodes;
+@end
+
+// Feed controller that owns the collection view, and its per-section entry lists
+@interface YTCollectionViewController : UIViewController
+- (nullable UICollectionView *)collectionView;
+- (nullable id)sectionControllerAtIndex:(NSInteger)index;
+@end
+
+@interface NSObject (GonerinoSectionController)
+- (nullable id)removeEntryAtIndex:(NSUInteger)index;
 @end
 
 // ChannelManager

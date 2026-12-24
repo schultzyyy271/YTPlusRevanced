@@ -6,19 +6,29 @@ static BOOL isZoomedToFill = NO;
 static BOOL isEngagementPanelVisible = NO;
 static BOOL isEngagementPanelViewControllerRemoved = NO;
 static UIView *renderingView; // MLHAMSBDLSampleBufferRenderingView *
+static __weak UIView *constraintContainer; // the view the constraints below tie renderingView to
 static NSLayoutConstraint *widthConstraint, *heightConstraint, *centerXConstraint, *centerYConstraint;
 
 static void DEMC_activateConstraints();
 static void DEMC_deactivateConstraints();
 static void DEMC_centerRenderingView();
 
-%hook YTPlayerViewController
-// viewDidAppear removed in 21.16.2 — setup moved to loadWithPlayerPlayback:
-- (void)loadWithPlayerPlayback:(id)arg1 {
-    %orig;
-    YTPlayerView *playerView = [self playerView];
+// nil unless the regular watch overlay is in use (other overlays have no -isFullscreen)
+static YTMainAppVideoPlayerOverlayViewController *DEMC_mainOverlay(YTPlayerViewController *pvc) {
+    id overlay = [pvc contentVideoPlayerOverlay];
+    return [overlay isKindOfClass:%c(YTMainAppVideoPlayerOverlayViewController)] ? overlay : nil;
+}
+
+// Each video brings its own rendering view, which exists from didActivateVideo: on
+static void DEMC_setUp(YTPlayerViewController *pvc) {
+    if (!IS_ENABLED(kTweak) && !IS_ENABLED(kDisableAmbientMode)) return;
+    YTPlayerView *playerView = [pvc playerView];
     UIView *renderingViewContainer = [playerView valueForKey:@"_renderingViewContainer"];
-    renderingView = [playerView renderingView];
+    UIView *view = [playerView renderingView];
+    if (!view || !renderingViewContainer) return;
+    if (view == renderingView && renderingViewContainer == constraintContainer) return;
+    renderingView = view;
+    constraintContainer = renderingViewContainer;
     if (IS_ENABLED(kDisableAmbientMode)) {
         playerView.backgroundColor = [UIColor blackColor];
         renderingViewContainer.backgroundColor = [UIColor blackColor];
@@ -38,19 +48,20 @@ static void DEMC_centerRenderingView();
             renderingViewContainer.backgroundColor = [UIColor greenColor];
             renderingView.backgroundColor = [UIColor redColor];
         }
-        YTMainAppVideoPlayerOverlayViewController *activeVideoPlayerOverlay = [self activeVideoPlayerOverlay];
-        if ([activeVideoPlayerOverlay isKindOfClass:%c(YTMainAppVideoPlayerOverlayViewController)] &&
-            [activeVideoPlayerOverlay isFullscreen] && !isZoomedToFill && !isEngagementPanelVisible)
-            DEMC_activateConstraints();
     }
 }
+
+%hook YTPlayerViewController
 // New video played
 - (void)playbackController:(id)playbackController didActivateVideo:(id)video withPlaybackData:(id)playbackData {
     %orig;
     if ([self.parentViewController isKindOfClass:NSClassFromString(@"YTInlineMutedPlaybackWatchViewController")]) return;
+    YTMainAppVideoPlayerOverlayViewController *overlay = DEMC_mainOverlay(self);
+    if (!overlay) return;
+    DEMC_setUp(self);
     isEngagementPanelVisible = NO;
     isEngagementPanelViewControllerRemoved = NO;
-    if ([[self activeVideoPlayerOverlay] isFullscreen])
+    if ([overlay isFullscreen])
         // New video played while in full screen (landscape)
         // Activate since new videos played in full screen aren't zoomed-to-fill by default
         // (i.e. the notch/Dynamic Island will cut into content when playing a new video in full screen)
@@ -60,8 +71,7 @@ static void DEMC_centerRenderingView();
 }
 - (void)setPlayerViewLayout:(int)layout {
     %orig;
-    if (![[self activeVideoPlayerOverlay] isKindOfClass:%c(YTMainAppVideoPlayerOverlayViewController)])
-        return;
+    if (!DEMC_mainOverlay(self)) return;
     switch (layout) {
     case 1: // Mini bar
         break;
@@ -187,8 +197,8 @@ static void DEMC_activateConstraints() {
     if (!IS_ENABLED(kTweak)) return;
     // Activating constraints whose views no longer share an ancestor throws. 21.41.5 no longer
     // calls -removeEngagementPanel (the old "panel torn down" signal), so check the hierarchy directly.
-    UIView *container = centerXConstraint.secondItem;
-    if (!renderingView || ![container isKindOfClass:[UIView class]] || ![renderingView isDescendantOfView:container]) return;
+    UIView *container = constraintContainer;
+    if (!renderingView || !container || ![renderingView isDescendantOfView:container]) return;
     if (videoAspectRatio < THRESHOLD && !IS_ENABLED(kEnableForAllVideos)) {
         DEMC_deactivateConstraints();
         return;

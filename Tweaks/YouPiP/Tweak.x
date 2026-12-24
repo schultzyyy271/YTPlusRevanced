@@ -245,6 +245,12 @@ static UIImage *pipImage() {
     return image;
 }
 
+// The overlay's direct parent can be a wrapper controller instead of the player
+static YTPlayerViewController *playerForOverlay(UIViewController *vc) {
+    while (vc && ![vc isKindOfClass:%c(YTPlayerViewController)]) vc = vc.parentViewController;
+    return (YTPlayerViewController *)vc;
+}
+
 %hook YTMainAppControlsOverlayView
 
 - (UIImage *)buttonImage:(NSString *)tweakId {
@@ -253,10 +259,8 @@ static UIImage *pipImage() {
 
 %new(v@:@)
 - (void)didPressPiP:(id)arg {
-    YTMainAppVideoPlayerOverlayViewController *c = [self valueForKey:@"_eventsDelegate"];
-    YTPlayerViewController *pvc = (YTPlayerViewController *)c.parentViewController;
     FromUser = YES;
-    bootstrapPiP(pvc);
+    bootstrapPiP(playerForOverlay([self valueForKey:@"_eventsDelegate"]));
 }
 
 %end
@@ -269,10 +273,8 @@ static UIImage *pipImage() {
 
 %new(v@:@)
 - (void)didPressPiP:(id)arg {
-    YTMainAppVideoPlayerOverlayViewController *c = [self.delegate valueForKey:@"_delegate"];
-    YTPlayerViewController *pvc = (YTPlayerViewController *)c.parentViewController;
     FromUser = YES;
-    bootstrapPiP(pvc);
+    bootstrapPiP(playerForOverlay([self.delegate valueForKey:@"_delegate"]));
 }
 
 %end
@@ -382,6 +384,12 @@ static void afterActivatePiPController(MLPIPController *self) {
 }
 
 - (BOOL)iosPlayerClientSharedConfigOffsetPipControllerTimeRangeWithSbdlCurrentTime {
+    return NO;
+}
+
+// When on, -[YTPlayerPIPController isPlayableInPictureInPicture:] refuses PiP until the user has
+// changed YouTube's own background-playback setting
+- (BOOL)iosPlayerClientSharedConfigDefaultOffPremiumPip {
     return NO;
 }
 

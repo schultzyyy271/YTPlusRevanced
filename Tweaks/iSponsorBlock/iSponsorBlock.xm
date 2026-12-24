@@ -84,12 +84,20 @@ void maybeCreateMarkerViewsISB(YTPlayerViewController *self) {
     }
 }
 
+// The seek bar keeps its own copy of the segments; drop the previous video's until the new ones arrive
+static void clearBarSegments(YTMainAppVideoPlayerOverlayView *overlayView) {
+    id bar = [overlayView.playerBar respondsToSelector:@selector(modularPlayerBar)] ? overlayView.playerBar.modularPlayerBar : overlayView.playerBar.segmentablePlayerBar;
+    if ([bar isKindOfClass:%c(YTModularPlayerBarController)]) bar = ((YTModularPlayerBarController *)bar).view;
+    if ([bar respondsToSelector:@selector(setSkipSegments:)]) [(YTModularPlayerBarView *)bar setSkipSegments:[NSMutableArray array]];
+}
+
 void currentVideoTimeDidChange(YTPlayerViewController *self, YTSingleVideoTime *arg2) {
     YTPlayerView *playerView = (YTPlayerView *)self.view;
     YTMainAppVideoPlayerOverlayView *overlayView = (YTMainAppVideoPlayerOverlayView *)playerView.overlayView;
     if (!self.channelID) self.channelID = @"";
     if (self.skipSegments.count > 0 && [overlayView isKindOfClass:%c(YTMainAppVideoPlayerOverlayView)] && ![kWhitelistedChannels containsObject:self.channelID]) {
-        if (kShowModifiedTime) {
+        // 21.51.1: no duration label on the container; the WatchTimestampView hook covers it
+        if (kShowModifiedTime && [overlayView.playerBar respondsToSelector:@selector(durationLabel)]) {
             UILabel *durationLabel = overlayView.playerBar.durationLabel;
             if (modifiedTimeString && ![durationLabel.text containsString:modifiedTimeString]) durationLabel.text = [NSString stringWithFormat:@"%@ (%@)", durationLabel.text ?: @"", modifiedTimeString];
             [durationLabel sizeToFit];
@@ -164,11 +172,10 @@ void currentVideoTimeDidChange(YTPlayerViewController *self, YTSingleVideoTime *
                     [self.hud.button addTarget:self action:@selector(unskipSegment:) forControlEvents:UIControlEventTouchUpInside];
                     self.hud.offset = CGPointMake(self.view.frame.size.width, -MBProgressMaxOffset);
                     [self.hud hideAnimated:YES afterDelay:kSkipNoticeDuration];
-
-                    // Play sound effect if option enabled
-                    if (kSkipAudioNotification) {
-                        playSponsorAudio();
-                    }
+                }
+                // Play sound effect if option enabled
+                if (kSkipAudioNotification) {
+                    playSponsorAudio();
                 }
             }
                                                                                                          
@@ -252,6 +259,7 @@ void currentVideoTimeDidChange(YTPlayerViewController *self, YTSingleVideoTime *
 
         self.skipSegments = [NSMutableArray array];
         self.userSkipSegments = [NSMutableArray array];
+        clearBarSegments(overlayView);
         [SponsorBlockRequest getSponsorTimes:self.currentVideoID completionTarget:self completionSelector:@selector(setSkipSegments:) apiInstance:kAPIInstance];
         self.currentSponsorSegment = 0;
         self.unskippedSegment = -1;
@@ -269,7 +277,7 @@ void currentVideoTimeDidChange(YTPlayerViewController *self, YTSingleVideoTime *
     %orig;
     NSInteger totalSavedTime = 0;
     for (SponsorSegment *segment in arg1) totalSavedTime += lroundf(segment.endTime) - lroundf(segment.startTime);
-    if (arg1.count > 0) {
+    if (arg1.count > 0 && ![kWhitelistedChannels containsObject:self.channelID]) {
         NSInteger seconds = lroundf(self.currentVideoTotalMediaTime - totalSavedTime);
         NSInteger hours = seconds / 3600;
         NSInteger  minutes = (seconds - (hours * 3600)) / 60;
@@ -418,9 +426,10 @@ void currentVideoTimeDidChange(YTPlayerViewController *self, YTSingleVideoTime *
 
 - (NSMutableArray *)topControls {
     NSMutableArray <UIView *> *topControls = %orig;
-    if (kShowButtonsInPlayer) {
+    // The buttons are only created with the overlay, so they are missing if the setting was off then
+    if (kShowButtonsInPlayer && self.sponsorBlockButton) {
         [topControls insertObject:self.sponsorBlockButton atIndex:0];
-        if (!kHideStartEndButtonInPlayer) {
+        if (!kHideStartEndButtonInPlayer && self.sponsorStartedEndedButton) {
             [topControls insertObject:self.sponsorStartedEndedButton atIndex:0];
         }
     }
@@ -545,6 +554,17 @@ void currentVideoTimeDidChange(YTPlayerViewController *self, YTSingleVideoTime *
 }
 %end
 
+// Markers go above the progress bar but below the scrubber dot. YouTube brings its own bar views to
+// the front on every layout.
+static void raiseMarkers(YTModularPlayerBarView *self) {
+    if (self.sponsorMarkerViews.count == 0) return;
+    UIView *scrubberDot = nil;
+    for (UIView *subview in self.subviews)
+        if ([subview isKindOfClass:%c(YTPlayerBarScrubberDotDecorationView)]) scrubberDot = subview;
+    for (UIView *marker in self.sponsorMarkerViews) [self bringSubviewToFront:marker];
+    if (scrubberDot) [self bringSubviewToFront:scrubberDot];
+}
+
 static void setSkipSegments(YTModularPlayerBarView *self, NSMutableArray <SponsorSegment *> *arg1) {
     [self removeSponsorMarkers];
     UIViewController *delegate = [self valueForKey:@"_accessibilityDelegate"];
@@ -554,33 +574,8 @@ static void setSkipSegments(YTModularPlayerBarView *self, NSMutableArray <Sponso
     }
     self.sponsorMarkerViews = [NSMutableArray array];
 
-    UIView *scrubber = nil;
-    @try {
-        scrubber = [self valueForKey:@"_scrubberCircle"];
-    } @catch (id ex) {} // KVC key got removed :(
-
-    // fallback
-    if (scrubber == nil) {
-        for (UIView *subview in self.subviews) {
-            if ([subview isKindOfClass:NSClassFromString(@"YTPlayerBarScrubberDotDecorationView")]) {
-                scrubber = subview.subviews.firstObject;
-                break;
-            }
-        }
-    }
-
-    UIView *referenceView;
-    @try {
-        referenceView = [[self valueForKey:@"_segmentViews"] firstObject];
-    } @catch (id ex) {
-        for (UIView *subview in self.subviews) {
-            if ([subview isKindOfClass:NSClassFromString(@"YTPlayerBarRectangleDecorationView")]) {
-                referenceView = subview;
-                break;
-            }
-        }
-    }
-    if (referenceView == nil) return;
+    CGRect bar = self.barFrame;
+    if (CGRectIsEmpty(bar)) return;
     CGFloat totalTime = [self respondsToSelector:@selector(totalTime)] ? self.totalTime : 0;
     if (totalTime == 0) {
         @try {
@@ -589,12 +584,11 @@ static void setSkipSegments(YTModularPlayerBarView *self, NSMutableArray <Sponso
         } @catch (id ex) {}
     }
     if (totalTime == 0) return;
-    CGFloat originY = referenceView.frame.origin.y;
     for (SponsorSegment *segment in arg1) {
         CGFloat startTime = segment.startTime;
-        CGFloat endTime = segment.endTime;
-        CGFloat beginX = (startTime * self.frame.size.width) / totalTime;
-        CGFloat endX = (endTime * self.frame.size.width) / totalTime;
+        CGFloat endTime = MIN(segment.endTime, totalTime);
+        CGFloat beginX = bar.origin.x + (startTime * bar.size.width) / totalTime;
+        CGFloat endX = bar.origin.x + (endTime * bar.size.width) / totalTime;
         CGFloat markerWidth = MAX(endX - beginX, 0);
         
         UIColor *color;
@@ -610,27 +604,26 @@ static void setSkipSegments(YTModularPlayerBarView *self, NSMutableArray <Sponso
             return;
         }
 
-        UIView *newMarkerView = [[UIView alloc] initWithFrame:CGRectMake(beginX, originY, markerWidth, 2)];
+        UIView *newMarkerView = [[UIView alloc] initWithFrame:CGRectMake(beginX, bar.origin.y, markerWidth, bar.size.height)];
         newMarkerView.userInteractionEnabled = NO;
         newMarkerView.backgroundColor = color;
-        [self insertSubview:newMarkerView belowSubview:scrubber];
+        [self addSubview:newMarkerView];
         [self.sponsorMarkerViews addObject:newMarkerView];
     }
+    raiseMarkers(self);
 }
 
 static void updateSkipSegments(YTInlinePlayerBarContainerView *self) {
     UIView *playerBar = [self playerBar];
     if ([playerBar isKindOfClass:%c(YTModularPlayerBarController)])
         playerBar = ((YTModularPlayerBarController *)playerBar).view;
-    NSUInteger index = [playerBar.subviews indexOfObjectPassingTest:^BOOL(UIView *view, NSUInteger idx, BOOL *stop) {
-        return [view isKindOfClass:NSClassFromString(@"YTPlayerBarRectangleDecorationView")];
-    }];
-    if (index == NSNotFound) return;
-    UIView *referenceView = playerBar.subviews[index];
-    CGFloat originY = referenceView.frame.origin.y;
+    if (![playerBar isKindOfClass:%c(YTModularPlayerBarView)]) return;
+    CGRect bar = ((YTModularPlayerBarView *)playerBar).barFrame;
+    if (CGRectIsEmpty(bar)) return;
     for (UIView *sponsorMarkerView in ((YTModularPlayerBarView *)playerBar).sponsorMarkerViews) {
         CGRect frame = sponsorMarkerView.frame;
-        frame.origin.y = originY;
+        frame.origin.y = bar.origin.y;
+        frame.size.height = bar.size.height;
         sponsorMarkerView.frame = frame;
     }
 }
@@ -641,6 +634,10 @@ static void updateSkipSegments(YTInlinePlayerBarContainerView *self) {
 %hook YTModularPlayerBarView
 %property (strong, nonatomic) NSMutableArray *sponsorMarkerViews;
 %property (strong, nonatomic) NSMutableArray *skipSegments;
+- (void)layoutSubviews {
+    %orig;
+    raiseMarkers(self);
+}
 %new(v@:)
 - (void)maybeCreateMarkerViewsISB {
     [self removeSponsorMarkers];
@@ -674,7 +671,7 @@ static void updateSkipSegments(YTInlinePlayerBarContainerView *self) {
 
 - (void)setPeekableViewVisible:(BOOL)arg1 {
     %orig;
-    if (kShowModifiedTime && modifiedTimeString && ![self.durationLabel.text containsString:modifiedTimeString]) {
+    if (kShowModifiedTime && modifiedTimeString && [self respondsToSelector:@selector(durationLabel)] && ![self.durationLabel.text containsString:modifiedTimeString]) {
         NSString *text = [NSString stringWithFormat:@"%@ (%@)", self.durationLabel.text, modifiedTimeString];
         self.durationLabel.text = text;
         [self.durationLabel sizeToFit];
@@ -695,6 +692,17 @@ static void updateSkipSegments(YTInlinePlayerBarContainerView *self) {
 }
 %end
 
+// 21.51.1: the duration label lives on WatchTimestampView, which rewrites its text on every update
+%hook WatchTimestampView
+- (void)setDuration:(double)duration isOffsetFromLive:(BOOL)isOffsetFromLive {
+    %orig;
+    if (!kShowModifiedTime || !modifiedTimeString) return;
+    UILabel *label = self.durationLabel;
+    label.text = [label.text stringByAppendingFormat:@" (%@)", modifiedTimeString];
+    [label sizeToFit];
+}
+%end
+
 // YTNGWatchLayerViewController removed in 21.16.2
 
 //For newer versions of YT the class name changed
@@ -704,7 +712,7 @@ static void updateSkipSegments(YTInlinePlayerBarContainerView *self) {
     %orig;
     YTPlayerView *playerView = (YTPlayerView *)self.playerViewController.view;
     YTMainAppVideoPlayerOverlayView *overlayView = (YTMainAppVideoPlayerOverlayView *)playerView.overlayView;
-    if (!self.playerViewController.isPlayingAd && overlayView.controlsOverlayView.isDisplayingSponsorBlockViewController && [overlayView isKindOfClass:%c(YTMainAppVideoPlayerOverlayView)]) {
+    if ([overlayView isKindOfClass:%c(YTMainAppVideoPlayerOverlayView)] && !self.playerViewController.isPlayingAd && overlayView.controlsOverlayView.isDisplayingSponsorBlockViewController) {
         [overlayView.controlsOverlayView presentSponsorBlockViewController];
     }
 }

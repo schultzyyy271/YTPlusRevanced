@@ -10,7 +10,7 @@
 #import "YouTubeHeaders.h"
 
 // ─── Localisation ────────────────────────────────────────────────────────────
-#define LOC(key) [NSBundle.ytp_defaultBundle localizedStringForKey:key value:nil table:nil]
+#define LOC(key) [NSBundle ytp_localizedString:key]
 
 // ─── Preferences ─────────────────────────────────────────────────────────────
 #define ytpBool(key)         [[YTPUserDefaults standardUserDefaults] boolForKey:key]
@@ -79,6 +79,9 @@ static inline NSArray<NSString *> *ytpSpoofVersionList(void) {
 @end
 
 @interface YTSearchViewController : UIViewController
+@end
+
+@interface YTSearchViewControllerImpl : UIViewController
 @end
 
 @interface YTNavigationBarTitleView : UIView
@@ -260,6 +263,21 @@ static inline NSArray<NSString *> *ytpSpoofVersionList(void) {
 @interface YTPlayabilityResolutionUserActionUIController : NSObject
 @end
 
+@interface YTRealAdsPlayerServices : NSObject
+@end
+
+@interface YTNoOpAdsPlaybackCoordinator : NSObject
+- (instancetype)initWithServiceRegistryScope:(id)scope delegate:(id)delegate;
+@end
+
+@interface YTHeaderLogoControllerImpl : NSObject
+@property (nonatomic, assign, readonly) NSInteger pageStyle;
+@end
+
+@interface YTUIResources : NSObject
++ (UIImage *)youtubePremiumLogoWithPageStyle:(NSInteger)pageStyle;
+@end
+
 @interface YTPlayabilityResolutionUserActionUIControllerImpl : YTPlayabilityResolutionUserActionUIController
 - (void)confirmAlertDidPressConfirm;
 - (void)showConfirmAlert;
@@ -349,6 +367,11 @@ static inline NSArray<NSString *> *ytpSpoofVersionList(void) {
 @interface YTInlinePlayerBarContainerView : UIView
 @property (nonatomic, strong, readwrite) YTLabel *durationLabel;
 @property (nonatomic, strong, readwrite) NSString *endTimeString;
+@end
+
+@interface WatchTimestampView : UIView
+@property (nonatomic, weak, readwrite) id delegate;
+@property (nonatomic, strong, readonly) YTLabel *durationLabel;
 @end
 
 @interface YTMainAppVideoPlayerOverlayView : UIView

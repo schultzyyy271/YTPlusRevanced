@@ -3,6 +3,6 @@
 @interface YTPlayerViewController : UIViewController
 - (NSString *)contentVideoID;
 - (id)playerView;
-- (id)activeVideoPlayerOverlay;
+- (id)contentVideoPlayerOverlay;
 - (BOOL)isCurrentVideoVertical;
 @end

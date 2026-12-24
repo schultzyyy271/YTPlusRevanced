@@ -67,34 +67,6 @@ static int countLeadingZeroes(uint8_t *hash) {
     return zeroes;
 }
 
-// Ported to objc from RYD browser extension
-static NSString *btoa(NSString *input) {
-    NSMutableString *output = [NSMutableString string];
-    for (int i = 0; i < input.length; i += 3) {
-        int groupsOfSix[4] = { -1, -1, -1, -1 };
-        unichar ci = [input characterAtIndex:i];
-        groupsOfSix[0] = ci >> 2;
-        groupsOfSix[1] = (ci & 0x03) << 4;
-        if (input.length > i + 1) {
-            unichar ci1 = [input characterAtIndex:i + 1];
-            groupsOfSix[1] |= ci1 >> 4;
-            groupsOfSix[2] = (ci1 & 0x0f) << 2;
-        }
-        if (input.length > i + 2) {
-            unichar ci2 = [input characterAtIndex:i + 2];
-            groupsOfSix[2] |= ci2 >> 6;
-            groupsOfSix[3] = ci2 & 0x3f;
-        }
-        for (int j = 0; j < 4; ++j) {
-            if (groupsOfSix[j] == -1)
-                [output appendString:@"="];
-            else
-                [output appendFormat:@"%c", charset[groupsOfSix[j]]];
-        }
-    }
-    return output;
-}
-
 void fetch(
     NSString *endpoint,
     NSString *method,
@@ -106,7 +78,7 @@ void fetch(
 ) {
     HBLogDebug(@"fetch() (%@, %@)", endpoint, method);
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@%@", @"https://returnyoutubedislikeapi.com", endpoint]];
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]];
+    NSURLSession *session = [NSURLSession sharedSession];
     NSMutableURLRequest *urlRequest = [NSMutableURLRequest requestWithURL:url];
     urlRequest.HTTPMethod = method;
     if (body) {
@@ -158,34 +130,26 @@ void fetch(
     }] resume];
 }
 
-// Ported to objc from RYD browser extension
+// Ported to objc from RYD browser extension. Hashes up to a few hundred thousand times: keep it off the main thread.
 static NSString *solvePuzzle(NSDictionary *data) {
+    if (![data isKindOfClass:[NSDictionary class]] || ![data[@"challenge"] isKindOfClass:[NSString class]]) return nil;
     NSString *solution = nil;
-    NSString *challenge = data[@"challenge"];
     int difficulty = [data[@"difficulty"] intValue];
-    NSData *cd = [[NSData alloc] initWithBase64EncodedString:challenge options:0];
-    NSString *decoded = [[NSString alloc] initWithData:cd encoding:NSASCIIStringEncoding];
-    uint8_t c[decoded.length];
-    char *buffer = (char *)calloc(20, sizeof(char));
-    uint32_t *uInt32View = (uint32_t *)buffer;
-    for (int i = 0; i < decoded.length; ++i)
-        c[i] = [decoded characterAtIndex:i];
-    int maxCount = (1 << difficulty) * 3;
-    for (int i = 4; i < 20; ++i)
-        buffer[i] = c[i - 4];
-    for (int i = 0; i < maxCount; ++i) {
-        uInt32View[0] = i;
+    NSData *challenge = [[NSData alloc] initWithBase64EncodedString:data[@"challenge"] options:0];
+    if (challenge.length < 16) return nil;
+    uint8_t buffer[20];   // little-endian nonce, then the challenge
+    memcpy(buffer + 4, challenge.bytes, 16);
+    uint32_t maxCount = (1u << difficulty) * 3;
+    for (uint32_t i = 0; i < maxCount; ++i) {
+        memcpy(buffer, &i, 4);
         uint8_t hash[CC_SHA512_DIGEST_LENGTH] = {0};
         CC_SHA512(buffer, 20, hash);
         if (countLeadingZeroes(hash) >= difficulty) {
-            char chars[4] = { buffer[0], buffer[1], buffer[2], buffer[3] };
-            NSString *s = [[NSString alloc] initWithBytes:chars length:4 encoding:NSASCIIStringEncoding];
-            solution = btoa(s);
+            solution = [[NSData dataWithBytes:buffer length:4] base64EncodedStringWithOptions:0];
             HBLogDebug(@"solvePuzzle() success (%@)", solution);
             break;
         }
     }
-    free(buffer);
     if (!solution)
         HBLogDebug(@"%@", @"solvePuzzle() failed");
     return solution;
@@ -201,34 +165,36 @@ static void registerUser() {
         @"GET",
         nil,
         ^(NSDictionary *data) {
-            NSString *solution = solvePuzzle(data);
-            if (!solution) {
-                HBLogDebug(@"%@", @"registerUser() skipped");
-                return;
-            }
-            fetch(
-                puzzleEndpoint,
-                @"POST",
-                @{ @"solution": solution },
-                ^(NSDictionary *data) {
-                    if ([data isKindOfClass:[NSNumber class]] && ![(NSNumber *)data boolValue]) {
-                        HBLogDebug(@"%@", @"registerUser() failed");
-                        return;
-                    }
-                    if (!isRegistered()) {
-                        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:RegistrationConfirmedKey];
-                        [[NSUserDefaults standardUserDefaults] synchronize];
-                    }
-                    HBLogDebug(@"registerUser() success or already registered: %@", data);
-                },
-                NULL,
-                ^() {
-                    HBLogDebug(@"%@", @"registerUser() puzzle failed (network)");
-                },
-                ^() {
-                    HBLogDebug(@"%@", @"registerUser() puzzle failed (data)");
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                NSString *solution = solvePuzzle(data);
+                if (!solution) {
+                    HBLogDebug(@"%@", @"registerUser() skipped");
+                    return;
                 }
-            );
+                fetch(
+                    puzzleEndpoint,
+                    @"POST",
+                    @{ @"solution": solution },
+                    ^(NSDictionary *data) {
+                        if ([data isKindOfClass:[NSNumber class]] && ![(NSNumber *)data boolValue]) {
+                            HBLogDebug(@"%@", @"registerUser() failed");
+                            return;
+                        }
+                        if (!isRegistered()) {
+                            [[NSUserDefaults standardUserDefaults] setBool:YES forKey:RegistrationConfirmedKey];
+                            [[NSUserDefaults standardUserDefaults] synchronize];
+                        }
+                        HBLogDebug(@"registerUser() success or already registered: %@", data);
+                    },
+                    NULL,
+                    ^() {
+                        HBLogDebug(@"%@", @"registerUser() puzzle failed (network)");
+                    },
+                    ^() {
+                        HBLogDebug(@"%@", @"registerUser() puzzle failed (data)");
+                    }
+                );
+            });
         },
         NULL,
         ^() {
@@ -246,6 +212,9 @@ void _sendVote(NSString *videoId, YTLikeStatus s, int retryCount) {
     NSString *userId = getUserID();
     if (!userId || !isRegistered()) {
         registerUser();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            _sendVote(videoId, s, retryCount - 1);
+        });
         return;
     }
     int likeStatus = toRYDLikeStatus(s);
@@ -259,30 +228,32 @@ void _sendVote(NSString *videoId, YTLikeStatus s, int retryCount) {
             @"value": @(likeStatus)
         },
         ^(NSDictionary *data) {
-            NSString *solution = solvePuzzle(data);
-            if (!solution) {
-                HBLogDebug(@"%@", @"sendVote() skipped");
-                return;
-            }
-            fetch(
-                @"/interact/confirmVote",
-                @"POST",
-                @{
-                    @"userId": userId,
-                    @"videoId": videoId,
-                    @"solution": solution
-                },
-                ^(NSDictionary *data) {
-                    HBLogDebug(@"%@", @"sendVote() success");
-                },
-                NULL,
-                ^() {
-                    HBLogDebug(@"%@", @"sendVote() confirm failed (network)");
-                },
-                ^() {
-                    HBLogDebug(@"%@", @"sendVote() confirm failed (data)");
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                NSString *solution = solvePuzzle(data);
+                if (!solution) {
+                    HBLogDebug(@"%@", @"sendVote() skipped");
+                    return;
                 }
-            );
+                fetch(
+                    @"/interact/confirmVote",
+                    @"POST",
+                    @{
+                        @"userId": userId,
+                        @"videoId": videoId,
+                        @"solution": solution
+                    },
+                    ^(NSDictionary *data) {
+                        HBLogDebug(@"%@", @"sendVote() success");
+                    },
+                    NULL,
+                    ^() {
+                        HBLogDebug(@"%@", @"sendVote() confirm failed (network)");
+                    },
+                    ^() {
+                        HBLogDebug(@"%@", @"sendVote() confirm failed (data)");
+                    }
+                );
+            });
         },
         ^BOOL(NSUInteger responseCode) {
             if (responseCode == 401) {

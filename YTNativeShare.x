@@ -163,6 +163,12 @@ static inline NSString *extractIdWithFormat(GPBMessage *message, NSInteger field
     if (!shareUrl) return %orig;
 
     UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[shareUrl] applicationActivities:nil];
-    [[%c(YTUIUtils) topViewControllerForPresenting] presentViewController:avc animated:YES completion:nil];
+    UIViewController *presenter = [%c(YTUIUtils) topViewControllerForPresenting];
+    // iPad presents this as a popover and throws without a source
+    UIPopoverPresentationController *popover = avc.popoverPresentationController;
+    popover.sourceView = presenter.view;
+    popover.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMaxY(presenter.view.bounds), 0, 0);
+    popover.permittedArrowDirections = 0;
+    [presenter presentViewController:avc animated:YES completion:nil];
 }
 %end

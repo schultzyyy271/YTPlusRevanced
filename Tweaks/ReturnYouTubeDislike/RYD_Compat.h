@@ -5,10 +5,11 @@
 #import <Foundation/Foundation.h>
 
 // ── 1. Enums ──────────────────────────────────────────────────────────────────
-typedef NS_ENUM(NSInteger, YTLikeStatus) {
-    YTLikeStatusIndifferent = 0,
-    YTLikeStatusLike        = 1,
-    YTLikeStatusDislike     = 2,
+// Values and width are YouTube's own (-[YTLikeServiceImpl requestForLikeWithStatus:…] takes an int)
+typedef NS_ENUM(int, YTLikeStatus) {
+    YTLikeStatusLike        = 0,
+    YTLikeStatusDislike     = 1,
+    YTLikeStatusIndifferent = 2,
 };
 
 // ── 2. RYD helper stubs (declared before any class uses them) ─────────────────

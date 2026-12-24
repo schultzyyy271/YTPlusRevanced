@@ -14,8 +14,8 @@ mkdir -p "$DST"
 ( cd "$SRC" && tar --exclude=.theos --exclude=packages -cf - . ) | ( cd "$DST" && tar xf - )
 
 cd "$DST" || { echo "cd failed"; exit 1; }
-echo "=== Building DIAG=1 deb (rootless, 21.24.3) ==="
-make clean package DEBUG=0 FINALPACKAGE=1 DIAG=1 YOUTUBE_VERSION=21.24.3 2>&1
+echo "=== Building DIAG=1 deb (rootless, 21.51.1) ==="
+make clean package DEBUG=0 FINALPACKAGE=1 DIAG=1 YOUTUBE_VERSION=21.51.1 2>&1
 rc=$?
 echo "=== make exit code: $rc ==="
 

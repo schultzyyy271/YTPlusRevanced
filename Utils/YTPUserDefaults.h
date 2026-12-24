@@ -7,7 +7,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (class, readonly, strong) YTPUserDefaults *standardUserDefaults;
 
 - (void)reset;
-+ (void)resetUserDefaults;
++ (void)resetUserDefaults;   // YTPlus and bundled-tweak switches; blocked lists and the SponsorBlock user ID stay
+
+// Settings as property-list text, and back. Import returns NO when the text is not such an export.
++ (NSString *)exportedSettings;
++ (BOOL)importSettings:(nullable NSString *)text;
 
 @end
 

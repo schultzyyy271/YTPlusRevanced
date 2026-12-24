@@ -20,12 +20,78 @@ static NSString *const kDefaultsSuiteName = @"com.community.youtubeplusrevanced"
     [self removePersistentDomainForName:kDefaultsSuiteName];
 }
 
+// Switches the Tweaks panel (Settings.x) stores in the app's own defaults
++ (NSArray<NSString *> *)bundledTweakKeys {
+    return @[
+        @"YouPiPEnabled", @"PiPActivationMethodKey", @"PiPActivationMethod2Key", @"PiPAllActivationMethodKey",
+        @"NoMiniPlayerPiPKey", @"CompatibilityModeKey", @"YTVideoOverlay-YouPiP-Position",
+        @"DEMC_enabled", @"DEMC_disableAmbientMode", @"DEMC_enableForAllVideos", @"DEMC_colorViewsEnabled",
+        @"RYD-ENABLED", @"RYD-VOTE-SUBMISSION", @"RYD-EXACT-NUMBER", @"RYD-EXACT-LIKE-NUMBER",
+        @"RYD-USE-RAW-DATA", @"RYD-USE-LIKE-DATA",
+        @"EnableVP9", @"AllVP9", @"DisableServerABR",
+        @"YouQuality", @"YTVideoOverlay-YouQuality-Position",
+        @"GonerinoEnabled", @"GonerinoShowButton", @"GonerinoPeopleWatched", @"GonerinoMightLike",
+        @"nightMode_level", @"fullscreen_mode", @"hideAISummaries_enabled", @"virtualBezel_enabled", @"fixCasting_enabled",
+    ];
+}
+
 + (void)resetUserDefaults {
     [[self standardUserDefaults] reset];
+    for (NSString *key in [self bundledTweakKeys]) [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSURL *sponsorBlock = [NSURL fileURLWithPath:[documents stringByAppendingPathComponent:@"iSponsorBlock.plist"]];
+    NSString *userID = [NSDictionary dictionaryWithContentsOfURL:sponsorBlock error:nil][@"userID"];
+    [NSFileManager.defaultManager removeItemAtURL:sponsorBlock error:nil];
+    if (userID) [@{ @"userID": userID } writeToURL:sponsorBlock error:nil];
+}
+
++ (NSString *)exportedSettings {
+    NSMutableDictionary *tweaks = [NSMutableDictionary dictionary];
+    for (NSString *key in [self bundledTweakKeys]) {
+        id value = [NSUserDefaults.standardUserDefaults objectForKey:key];
+        if ([value isKindOfClass:NSNumber.class]) tweaks[key] = value;
+    }
+    NSDictionary *settings = @{
+        @"YTPlus": [[self standardUserDefaults] persistentDomainForName:kDefaultsSuiteName] ?: @{},
+        @"Tweaks": tweaks,
+    };
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:settings format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
++ (BOOL)importSettings:(NSString *)text {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *settings = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil] : nil;
+    if (![settings isKindOfClass:NSDictionary.class]) return NO;
+    NSDictionary *own = settings[@"YTPlus"], *tweaks = settings[@"Tweaks"];
+    if (![own isKindOfClass:NSDictionary.class] || ![tweaks isKindOfClass:NSDictionary.class]) return NO;
+
+    // Clipboard text is untrusted: only known keys, and only with the type the code expects
+    NSDictionary *known = [self defaultSettings];
+    NSMutableDictionary *accepted = [NSMutableDictionary dictionary];
+    for (NSString *key in known) {
+        id value = own[key];
+        Class type = [known[key] isKindOfClass:NSString.class] ? NSString.class : NSNumber.class;
+        if ([value isKindOfClass:type]) accepted[key] = value;
+    }
+    [[self standardUserDefaults] setPersistentDomain:accepted forName:kDefaultsSuiteName];
+    for (NSString *key in [self bundledTweakKeys]) {
+        id value = tweaks[key];
+        if ([value isKindOfClass:NSNumber.class])
+            [NSUserDefaults.standardUserDefaults setObject:value forKey:key];
+        else
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+    }
+    return YES;
 }
 
 - (void)registerYTPDefaults {
-    [self registerDefaults:@{
+    [self registerDefaults:[self.class defaultSettings]];
+}
+
++ (NSDictionary<NSString *, id> *)defaultSettings {
+    return @{
         // Version spoofer
         @"versionSpooferEnabled": @NO,
         @"versionSpooferValue":   @"",
@@ -155,10 +221,11 @@ static NSString *const kDefaultsSuiteName = @"com.community.youtubeplusrevanced"
         @"removeWatchLaterMenu":    @NO,
         @"downloadManager":         @YES,
         @"downloadSaveToPhotos":    @NO,
+        @"downloadPreferDRC":       @NO,
         @"postManager":             @NO,
         @"commentManager":          @NO,
         @"saveProfilePhoto":        @NO,
-    }];
+    };
 }
 
 @end

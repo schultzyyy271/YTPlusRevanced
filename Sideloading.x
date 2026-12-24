@@ -21,6 +21,20 @@
 // get the spoofed value.
 static BOOL ytpLaunchComplete = NO;
 
+// Installed everywhere; the sideloading fixes below only when there is no App Store receipt
+%group gVersionSpoof
+%hook YTVersionUtils
++ (NSString *)appVersion {
+    if (!ytpLaunchComplete) return %orig;              // never spoof during launch
+    if (!ytpBool(@"versionSpooferEnabled")) return %orig;
+    NSString *spoofed = ytpString(@"versionSpooferValue");
+    // Only spoof to a version we actually know about; otherwise report real.
+    if (spoofed.length && [ytpSpoofVersionList() containsObject:spoofed]) return spoofed;
+    return %orig;
+}
+%end
+%end
+
 %group gSideloading
 
 // ── Keychain access group helper ──────────────────────────────────────────────
@@ -43,14 +57,6 @@ static NSString *accessGroupID() {
 %hook YTVersionUtils
 + (NSString *)appName { return YT_NAME; }
 + (NSString *)appID   { return YT_BUNDLE_ID; }
-+ (NSString *)appVersion {
-    if (!ytpLaunchComplete) return %orig;              // never spoof during launch
-    if (!ytpBool(@"versionSpooferEnabled")) return %orig;
-    NSString *spoofed = ytpString(@"versionSpooferValue");
-    // Only spoof to a version we actually know about; otherwise report real.
-    if (spoofed.length && [ytpSpoofVersionList() containsObject:spoofed]) return spoofed;
-    return %orig;
-}
 %end
 
 %hook GCKBUtils
@@ -76,7 +82,8 @@ static NSString *accessGroupID() {
 
 // 21.41.5: the sign-in stack reads the bundle ID through this Swift service
 // ([[NSBundle mainBundle] bundleIdentifier] from Swift, which the NSBundle hook's
-// call-stack check below is not guaranteed to attribute to the main binary)
+// call-stack check below is not guaranteed to attribute to the main binary).
+// Removed in 21.51.1: SSO calls -[NSBundle bundleIdentifier] directly, which the hook below covers.
 %hook SSOBundleIdServiceImpl
 - (NSString *)bundleId { return YT_BUNDLE_ID; }
 %end
@@ -153,16 +160,17 @@ static BOOL isSelf() {
     BOOL isAppStore = [[NSFileManager defaultManager] fileExistsAtPath:[[NSBundle mainBundle] appStoreReceiptURL].path];
     if (!isAppStore) {
         %init(gSideloading);
-        // Flip the spoofer on only once startup is finished (see note above).
-        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
-                                                          object:nil
-                                                           queue:nil
-                                                      usingBlock:^(NSNotification *note) {
-            // Small settle delay so the first post-launch feed build also sees
-            // the real version; spoof takes effect for subsequent requests.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                ytpLaunchComplete = YES;
-            });
-        }];
     }
+    %init(gVersionSpoof);
+    // Flip the spoofer on only once startup is finished (see note above).
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                      object:nil
+                                                       queue:nil
+                                                  usingBlock:^(NSNotification *note) {
+        // Small settle delay so the first post-launch feed build also sees
+        // the real version; spoof takes effect for subsequent requests.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            ytpLaunchComplete = YES;
+        });
+    }];
 }

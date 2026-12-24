@@ -8,7 +8,7 @@ FINALPACKAGE = 1
 
 # ── Version ───────────────────────────────────────────────────────────────────
 ifndef YOUTUBE_VERSION
-YOUTUBE_VERSION = 21.41.5
+YOUTUBE_VERSION = 21.51.1
 endif
 PACKAGE_VERSION = $(YOUTUBE_VERSION)
 
@@ -124,6 +124,24 @@ $(TWEAK_NAME)_EMBED_BUNDLES = \
 	Tweaks/YouGroupSettings/layout/Library/Application\ Support/YouGroupSettings.bundle
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+# ── Stage the sub-tweak bundles into the .deb ─────────────────────────────────
+# _EMBED_BUNDLES above is only read by theos-jailed; a normal `make package` (CI) never
+# copies those bundles, so the .deb shipped only YouTubePlusRevanced.bundle and the
+# sub-tweaks (iSponsorBlock, RYD, YouPiP, YTUHD, DEMC, ...) ran without their strings/icons.
+# Entries are <Tweaks subdirectory>/<bundle name>.
+YTP_SUB_BUNDLES = iSponsorBlock/iSponsorBlock YTVideoOverlay/YTVideoOverlay ReturnYouTubeDislike/RYD \
+	YTUHD/YTUHD YouPiP/YouPiP DontEatMyContent/DontEatMyContent YouQuality/YouQuality \
+	YTweaks/YTWKS YouGroupSettings/YouGroupSettings
+YTP_BUNDLE_DEST = $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/Application Support
+
+after-stage::
+	@mkdir -p "$(YTP_BUNDLE_DEST)"
+	@for b in $(YTP_SUB_BUNDLES); do \
+		src="Tweaks/$${b%%/*}/layout/Library/Application Support/$${b##*/}.bundle"; \
+		[ -d "$$src" ] || { echo "missing bundle: $$src"; exit 1; }; \
+		cp -R "$$src" "$(YTP_BUNDLE_DEST)/"; \
+	done
 
 # ── IPA injection (theos-jailed) ──────────────────────────────────────────────
 REMOVE_EXTENSIONS = 1

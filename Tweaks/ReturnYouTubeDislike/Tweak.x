@@ -7,6 +7,7 @@
 #import "TweakSettings.h"
 #import "Vote.h"
 #import "YTPDiag.h"
+#import "Utils/YTPUserDefaults.h"
 
 static NSCache <NSString *, NSDictionary *> *cache;
 
@@ -23,61 +24,11 @@ NSBundle *RYDBundle() {
     return bundle;
 }
 
-%hook YTReelWatchLikesController
-
-// 21.24.3: updateLikeButtonWithRenderer: removed. The controller no longer owns
-// dislikeButton/likeButton — Shorts likes are model/entity-driven and rendered by the Swift
-// ReelBottomActionBar. likeModelForLikeButtonRenderer: builds the YTReelLikeModel that holds
-// the renderer, and the rendered model reads the renderer's count text fields. So we inject
-// RYD dislike counts into those renderer fields here.
-// ⚠️ Best-effort, NEEDS ON-DEVICE VERIFICATION: the RYD fetch is async, so counts may only
-//    appear on a re-render of the Short (model is cached in _videoIDToModelDictionary).
-- (id)likeModelForLikeButtonRenderer:(YTILikeButtonRenderer *)renderer {
-    id model = %orig;
-    YTPDIAG(@"RYD Shorts: likeModelForLikeButtonRenderer fired videoId=%@ enabled=%d", renderer.target.videoId, RYDTweakEnabled());
-    if (!RYDTweakEnabled() || !renderer) return model;
-    getVoteFromVideoWithHandler(cache, renderer.target.videoId, maxRetryCount, ^(NSDictionary *data, NSString *error) {
-        YTPDIAG(@"RYD Shorts: vote fetch returned for %@ error=%@ hasDislikeText=%d", renderer.target.videoId, error, renderer.hasDislikeCountText);
-        if (error != nil) return;
-        NSString *formattedDislikeCount = getNormalizedDislikes(getDislikeData(data), error);
-        NSString *formattedToggledDislikeCount = getNormalizedDislikes(@([getDislikeData(data) unsignedIntegerValue] + 1), error);
-        YTIFormattedString *formattedText = [%c(YTIFormattedString) formattedStringWithString:formattedDislikeCount];
-        YTIFormattedString *formattedToggledText = [%c(YTIFormattedString) formattedStringWithString:formattedToggledDislikeCount];
-        if (renderer.hasDislikeCountText)
-            renderer.dislikeCountText = formattedText;
-        if (renderer.hasDislikeCountWithDislikeText)
-            renderer.dislikeCountWithDislikeText = formattedToggledText;
-        if (renderer.hasDislikeCountWithUndislikeText)
-            renderer.dislikeCountWithUndislikeText = formattedText;
-        if (ExactLikeNumber() || UseRYDLikeData()) {
-            NSString *formattedLikeCount = getNormalizedLikes(getLikeData(data), nil);
-            NSString *formattedToggledLikeCount = getNormalizedDislikes(@([getLikeData(data) unsignedIntegerValue] + 1), nil);
-            YTIFormattedString *formattedLikeText = [%c(YTIFormattedString) formattedStringWithString:formattedLikeCount];
-            YTIFormattedString *formattedToggledLikeText = [%c(YTIFormattedString) formattedStringWithString:formattedToggledLikeCount];
-            if (renderer.hasLikeCountText)
-                renderer.likeCountText = formattedLikeText;
-            if (renderer.hasLikeCountWithLikeText)
-                renderer.likeCountWithLikeText = formattedToggledLikeText;
-            if (renderer.hasLikeCountWithUnlikeText)
-                renderer.likeCountWithUnlikeText = formattedLikeText;
-        }
-    });
-    return model;
-}
-
-%end
-
 %hook YTLikeService
 
 - (void)notifyVideoLikeStatus:(YTLikeStatus)likeStatus withID:(NSString *)videoId {
     if (RYDTweakEnabled() && VoteSubmissionEnabled())
         sendVote(videoId, likeStatus);
-    %orig;
-}
-
-- (void)notifyPlaylistLikeStatus:(YTLikeStatus)likeStatus withID:(NSString *)playlistId {
-    if (RYDTweakEnabled() && VoteSubmissionEnabled())
-        sendVote(playlistId, likeStatus);
     %orig;
 }
 
@@ -91,21 +42,13 @@ NSBundle *RYDBundle() {
     %orig;
 }
 
-- (void)notifyPlaylistLikeStatus:(YTLikeStatus)likeStatus withID:(NSString *)playlistId {
-    if (RYDTweakEnabled() && VoteSubmissionEnabled())
-        sendVote(playlistId, likeStatus);
-    %orig;
-}
-
 %end
 
-int overrideNodeCreation = 0;
+// Per thread: Texture builds nodes on background queues while this is set
+static __thread int overrideNodeCreation = 0;
 
 static BOOL isVideoScrollableActionBar(ASCollectionView *collectionView) {
-    NSString *aid = collectionView.accessibilityIdentifier;
-    // 21.24.3 renamed the actions container: scrollable_action_bar -> detailsactions.view
-    return [aid isEqualToString:@"id.video.scrollable_action_bar"]
-        || [aid isEqualToString:@"id.video.detailsactions.view"];
+    return [collectionView.accessibilityIdentifier isEqualToString:@"id.video.scrollable_action_bar"];
 }
 
 __strong ELMTextNode *likeTextNode = nil;
@@ -250,6 +193,7 @@ static void setTextColor(NSMutableAttributedString *text) {
                 }
             }
         } else {
+            if (likeNode.yogaChildren.count < 2) return node;   // icon only
             dislikeTextNode = likeNode.yogaChildren[1];
             if (![dislikeTextNode isKindOfClass:%c(ELMTextNode)]) {
                 HBLogDebug(@"RYD: Dislike button not found, instead found %@", dislikeTextNode);
@@ -325,10 +269,10 @@ static void setTextColor(NSMutableAttributedString *text) {
 %end
 
 static void setTextNodeColor(ELMTextNode *node, UIColor *color) {
-    if (node == nil) return;
-    NSString *text = node.attributedText.string;
-    NSAttributedString *attributedText = [[NSAttributedString alloc] initWithString:text attributes:@{ NSForegroundColorAttributeName: color }];
-    node.attributedText = attributedText;
+    if (node.attributedText == nil) return;
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithAttributedString:node.attributedText];
+    [text addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(0, text.length)];
+    node.attributedText = text;
 }
 
 %hook YTAsyncCollectionView
@@ -348,6 +292,9 @@ static void setTextNodeColor(ELMTextNode *node, UIColor *color) {
 static void layoutActionBar(YTReelWatchPlaybackOverlayView *self) {
     if (!RYDTweakEnabled()) return;
     if (self.didGetVote) return;
+    // The buttons are found by position, which hiding either one shifts
+    YTPUserDefaults *ytp = [YTPUserDefaults standardUserDefaults];
+    if ([ytp boolForKey:@"hideShortsLike"] || [ytp boolForKey:@"hideShortsDislike"]) return;
     id spvc = [self parentResponder];
     YTReelModel *model = [spvc valueForKey:@"_model"];
     NSString *videoId;
@@ -487,7 +434,8 @@ static void layoutActionBar(YTReelWatchPlaybackOverlayView *self) {
 
 - (void)updateRollingNumberView {
     %orig;
-    if (self.updatedCount && self.updatedCountNumber)
+    // The dislike node is built from the like node's element, so %orig writes the like count
+    if (self.updatedCount)
         [self updateCount:self.updatedCount color:nil];
 }
 
@@ -497,10 +445,11 @@ static void layoutActionBar(YTReelWatchPlaybackOverlayView *self) {
     UIFont *font = view.font;
     UIColor *color = color_ ?: view.color;
     NSString *updatedCount = [NSString stringWithFormat:@" %@", updatedCount_];
+    NSNumber *updatedCountNumber = self.updatedCountNumber ?: @(0);   // nil after a failed fetch
     if ([view respondsToSelector:@selector(setUpdatedCount:updatedCountNumber:font:fontAttributes:color:skipAnimation:)])
-        [view setUpdatedCount:updatedCount updatedCountNumber:self.updatedCountNumber font:font fontAttributes:view.fontAttributes color:color skipAnimation:YES];
+        [view setUpdatedCount:updatedCount updatedCountNumber:updatedCountNumber font:font fontAttributes:view.fontAttributes color:color skipAnimation:YES];
     else
-        [view setUpdatedCount:updatedCount updatedCountNumber:self.updatedCountNumber font:font color:color skipAnimation:YES];
+        [view setUpdatedCount:updatedCount updatedCountNumber:updatedCountNumber font:font color:color skipAnimation:YES];
 }
 
 %end

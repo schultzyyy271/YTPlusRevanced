@@ -46,6 +46,10 @@ extern BOOL kEnableSkipCountTracking;
 extern CGFloat kSkipNoticeDuration;
 extern NSMutableArray <NSString *> *kWhitelistedChannels;
 
+@interface WatchTimestampView : UIView
+@property (nonatomic, strong, readonly) UILabel *durationLabel;
+@end
+
 @interface YTInlinePlayerBarContainerView (iSB)
 @property (nonatomic, strong, readwrite) id modularPlayerBar;
 - (id)playerBar;
