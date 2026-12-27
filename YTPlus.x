@@ -274,6 +274,116 @@ static BOOL isMerchShelfDescription(NSString *desc) {
     return NO;
 }
 
+// ─── Feed Filtering ───────────────────────────────────────────────────────────
+// Works on the entries of a section, never on the section's combined description: one ad or promo
+// in the section that holds the recommended videos would otherwise take all of them with it.
+
+static BOOL isAdDescription(NSString *desc) {
+    if (!desc) return NO;
+    static NSRegularExpression *regex = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // "ad_…" must start a word ("download_badge" contains "ad_badge"). Element data is printed
+        // with escapes, so a preceding \n, \r or \t also counts as a start.
+        NSString *pattern = @"(?:(?<![A-Za-z])|(?<=\\\\[nrt]))(?:ad_(?:slot|badge|placement|info_dialog|text_overlay|action_interstitial)|adunit)"
+            "|(?:banner|google|primetime|companion|linear|text_search)_ads?(?![a-z])"
+            "|brand_promo|brand_video_shelf|statement_banner|feed_ad_metadata|companion_slot|shopping_companion|ads_control"
+            "|promoted_(?:sparkles|video|text|app)|compact_promoted"
+            "|product_(?:carousel|engagement_panel|item)|shopping_carousel|shopping_item_card_list"
+            "|carousel_(?:footered|headered)_layout|full_width_portrait_image_layout|square_image_layout|grid_ads_image_layout"
+            "|landscape_image_wide_button_layout|text_image_button_layout|video_display_full_(?:buttoned_)?layout";
+        regex = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+    });
+    return [regex firstMatchInString:desc options:0 range:NSMakeRange(0, desc.length)] != nil;
+}
+
+static BOOL YTPFiltersFeed(void) {
+    return ytpBool(@"noAds") || ytpBool(@"hideShorts") || ytpBool(@"hideMerchShelf") || ytpBool(@"noContinueWatching");
+}
+
+static BOOL YTPIsHiddenShelf(NSString *desc) {
+    if (ytpBool(@"hideShorts") && ([desc containsString:@"shorts_shelf"] || [desc containsString:@"shorts_grid"])) return YES;
+    if (ytpBool(@"hideMerchShelf") && isMerchShelfDescription(desc)) return YES;
+    return ytpBool(@"noContinueWatching") && [desc containsString:@"horizontal_card_list"];
+}
+
+static BOOL YTPIsAdEntry(id entry, NSString *desc) {
+    if (!ytpBool(@"noAds")) return NO;
+    if ([entry respondsToSelector:@selector(elementRenderer)]) {
+        YTIElementRenderer *element = ((YTIElementRenderer *(*)(id, SEL))objc_msgSend)(entry, @selector(elementRenderer));
+        if (element.hasCompatibilityOptions && element.compatibilityOptions.hasAdLoggingData) return YES;
+    }
+    return isAdDescription(desc);
+}
+
+#if YTP_DIAG
+// Names the element templates in the feeds, so a promo that gets through can be identified
+static void YTPLogFeedEntry(NSString *desc, BOOL hidden) {
+    static NSRegularExpression *regex = nil;
+    static NSMutableSet *seen = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        regex = [NSRegularExpression regularExpressionWithPattern:@"[A-Za-z0-9_.-]+\\.eml" options:0 error:nil];
+        seen = [NSMutableSet set];
+    });
+    NSTextCheckingResult *match = [regex firstMatchInString:desc options:0 range:NSMakeRange(0, desc.length)];
+    NSString *name = match ? [desc substringWithRange:match.range] : [desc substringToIndex:MIN(desc.length, (NSUInteger)80)];
+    NSString *line = [NSString stringWithFormat:@"feed entry %@ hidden=%d premium=%d", name, hidden, [desc containsString:@"SPunlimited"]];
+    @synchronized (seen) {
+        if ([seen containsObject:line]) return;
+        [seen addObject:line];
+    }
+    YTPDIAG(@"%@", line);
+}
+#endif
+
+static NSIndexSet *YTPHiddenEntries(NSArray *entries) {
+    return [entries indexesOfObjectsPassingTest:^BOOL(id entry, NSUInteger idx, BOOL *stop) {
+        NSString *desc = [entry description];
+        BOOL hidden = YTPIsAdEntry(entry, desc) || YTPIsHiddenShelf(desc);
+#if YTP_DIAG
+        YTPLogFeedEntry(desc, hidden);
+#endif
+        return hidden;
+    }];
+}
+
+// Removes the unwanted entries of a section. YES if the section itself should go.
+static BOOL YTPFilterSection(id section) {
+    if ([section isKindOfClass:%c(YTISectionListSupportedRenderers)]) {
+        YTISectionListSupportedRenderers *wrapper = section;
+        if (wrapper.hasItemSectionRenderer) return YTPFilterSection(wrapper.itemSectionRenderer);
+        if (wrapper.hasShelfRenderer) return YTPFilterSection(wrapper.shelfRenderer);
+    } else if ([section isKindOfClass:%c(YTIItemSectionRenderer)]) {
+        YTIItemSectionRenderer *itemSection = section;
+        NSMutableArray *entries = itemSection.contentsArray;
+        NSIndexSet *hidden = YTPHiddenEntries(entries);
+        if (!hidden.count) return NO;
+        [entries removeObjectsAtIndexes:hidden];
+        // A continuation still has entries to load
+        return entries.count == 0 && itemSection.continuationsArray_Count == 0;
+    } else if ([section isKindOfClass:%c(YTIShelfRenderer)]) {
+        if (YTPIsHiddenShelf([section description])) return YES;
+        NSMutableArray *entries = ((YTIShelfRenderer *)section).content.horizontalListRenderer.itemsArray;
+        NSIndexSet *hidden = YTPHiddenEntries(entries);
+        if (!hidden.count) return NO;
+        [entries removeObjectsAtIndexes:hidden];
+        return entries.count == 0;
+    }
+    NSString *desc = [section description];
+    return YTPIsAdEntry(section, desc) || YTPIsHiddenShelf(desc);
+}
+
+static NSArray *YTPFilteredSections(NSArray *sections) {
+    NSIndexSet *removed = [sections indexesOfObjectsPassingTest:^BOOL(id section, NSUInteger idx, BOOL *stop) {
+        return YTPFilterSection(section);
+    }];
+    if (!removed.count) return sections;
+    NSMutableArray *filtered = [sections mutableCopy];
+    [filtered removeObjectsAtIndexes:removed];
+    return filtered;
+}
+
 %hook YTIElementRenderer
 - (NSData *)elementData {
     if (self.hasCompatibilityOptions && self.compatibilityOptions.hasAdLoggingData && ytpBool(@"noAds")) return nil;
@@ -283,7 +393,7 @@ static BOOL isMerchShelfDescription(NSString *desc) {
     if (ytpBool(@"noAds")) {
         // Keyword-based match covers renamed/new ad renderer types in 21.16.2+
         NSArray *adKeywords = @[@"brand_promo", @"product_carousel", @"product_engagement_panel",
-                                @"product_item", @"text_search_ad",
+                                @"product_item", @"text_search_ad", @"statement_banner",
                                 // NOTE: removed generic ELM layout names (text_image_button_layout,
                                 // carousel_*_layout, square_image_layout, landscape_image_wide_button_layout)
                                 // — they are NOT ad-specific and matched organic search results -> empty search.
@@ -312,28 +422,11 @@ static BOOL isMerchShelfDescription(NSString *desc) {
 
 %hook YTSectionListViewController
 - (void)loadWithModel:(YTISectionListRenderer *)model {
-    if (ytpBool(@"noAds")) {
-        NSMutableArray *contents = model.contentsArray;
-        NSArray *adKeywords = @[@"brand_promo", @"product_carousel", @"product_engagement_panel",
-                                @"product_item", @"text_search_ad",
-                                // NOTE: removed generic ELM layout names (text_image_button_layout,
-                                // carousel_*_layout, square_image_layout, landscape_image_wide_button_layout)
-                                // — they are NOT ad-specific and matched organic search results -> empty search.
-                                @"feed_ad_metadata", @"promoted_sparkles", @"promoted_video",
-                                @"promoted_text", @"promoted_app", @"compact_promoted",
-                                @"ad_placement", @"ad_slot", @"companion_ad",
-                                @"shopping_companion", @"linear_ad"];
-        NSMutableIndexSet *toRemove = [NSMutableIndexSet indexSet];
-        for (NSUInteger i = 0; i < contents.count; i++) {
-            NSString *desc = [contents[i] description];
-            for (NSString *keyword in adKeywords) {
-                if ([desc containsString:keyword]) {
-                    [toRemove addIndex:i];
-                    break;
-                }
-            }
-        }
-        [contents removeObjectsAtIndexes:toRemove];
+    if (YTPFiltersFeed()) {
+        NSMutableArray *sections = model.contentsArray;
+        [sections removeObjectsAtIndexes:[sections indexesOfObjectsPassingTest:^BOOL(id section, NSUInteger idx, BOOL *stop) {
+            return YTPFilterSection(section);
+        }]];
     }
     %orig;
 }
@@ -558,6 +651,16 @@ static BOOL YTPlusIsAdReel(id model) {
 
 %hook YTInterstitialPromoEventGroupHandler
 - (void)addEventHandlers {}
+%end
+
+// Premium promo that arrives with the watch page
+%hook YTWatchNextUpsellControllerImpl
+- (void)didReceiveCommandWrapperPromoRenderer:(id)renderer isPlayingAd:(BOOL)isPlayingAd {}
+%end
+
+// Pauses the video to show the Premium dialog. clearState is what YouTube does with no dialog to show.
+%hook YTPlaybackUpsellControllerImpl
+- (void)triggerMatched { ((void (*)(id, SEL))objc_msgSend)(self, @selector(clearState)); }
 %end
 
 %hook YTPromosheetEventGroupHandler
@@ -1540,60 +1643,18 @@ static BOOL findCell(ASNodeController *nodeController, NSArray *identifiers) {
 // Filters at the renderer/data level (uYouEnhanced approach) so cells are never
 // created for filtered content — no blank slots, no lazy-load scroll issues.
 
-// Ad keyword check (same as YTPlus ad filter logic)
-static BOOL isAdDescription(NSString *desc) {
-    if (!desc) return NO;
-    NSArray *adKeywords = @[
-        @"ad_badge", @"ad_slot", @"adunit", @"banner_ad",
-        @"interstitial", @"promoted_sparkles", @"ad_info_dialog",
-        @"ad_impression", @"ads_control", @"brand_safety",
-        @"companion_slot", @"google_ad", @"paid_product_placement",
-        @"primetime_ad", @"survey_", @"ad_action_interstitial",
-        @"ad_text_overlay"
-    ];
-    for (NSString *kw in adKeywords) {
-        if ([desc containsString:kw]) return YES;
-    }
-    return NO;
-}
-
 // Filter sections before cells are created — runs at data pipeline level
 %hook YTInnerTubeCollectionViewController
 - (void)displaySectionsWithReloadingSectionControllerByRenderer:(id)renderer {
-    if (ytpBool(@"noAds") || ytpBool(@"hideShorts") || ytpBool(@"hideMerchShelf") || ytpBool(@"noContinueWatching")) {
-        NSMutableArray *sectionRenderers = [self valueForKey:@"_sectionRenderers"];
-        if (sectionRenderers) {
-            NSIndexSet *removeIdx = [sectionRenderers indexesOfObjectsPassingTest:^BOOL(id obj, NSUInteger idx, BOOL *stop) {
-                NSString *desc = [obj description];
-                if (ytpBool(@"noAds") && isAdDescription(desc)) return YES;
-                if (ytpBool(@"hideShorts") && ([desc containsString:@"shorts_shelf"] || [desc containsString:@"shorts_grid"])) return YES;
-            if (ytpBool(@"hideMerchShelf") && isMerchShelfDescription(desc)) return YES;
-                if (ytpBool(@"noContinueWatching") && [desc containsString:@"horizontal_card_list"]) return YES;
-                return NO;
-            }];
-            [sectionRenderers removeObjectsAtIndexes:removeIdx];
-            [self setValue:sectionRenderers forKey:@"_sectionRenderers"];
-        }
+    if (YTPFiltersFeed()) {
+        NSMutableArray *sections = [self valueForKey:@"_sectionRenderers"];
+        [sections removeObjectsAtIndexes:[sections indexesOfObjectsPassingTest:^BOOL(id section, NSUInteger idx, BOOL *stop) {
+            return YTPFilterSection(section);
+        }]];
     }
     %orig;
 }
-- (void)addSectionsFromArray:(NSArray *)array {
-    if (ytpBool(@"noAds") || ytpBool(@"hideShorts") || ytpBool(@"hideMerchShelf") || ytpBool(@"noContinueWatching")) {
-        NSMutableArray *filtered = [array mutableCopy];
-        NSIndexSet *removeIdx = [filtered indexesOfObjectsPassingTest:^BOOL(id obj, NSUInteger idx, BOOL *stop) {
-            NSString *desc = [obj description];
-            if (ytpBool(@"noAds") && isAdDescription(desc)) return YES;
-            if (ytpBool(@"hideShorts") && ([desc containsString:@"shorts_shelf"] || [desc containsString:@"shorts_grid"])) return YES;
-            if (ytpBool(@"hideMerchShelf") && isMerchShelfDescription(desc)) return YES;
-            if (ytpBool(@"noContinueWatching") && [desc containsString:@"horizontal_card_list"]) return YES;
-            return NO;
-        }];
-        [filtered removeObjectsAtIndexes:removeIdx];
-        %orig(filtered);
-        return;
-    }
-    %orig;
-}
+- (void)addSectionsFromArray:(NSArray *)array { %orig(YTPFiltersFeed() ? YTPFilteredSections(array) : array); }
 %end
 
 

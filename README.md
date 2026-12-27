@@ -80,6 +80,9 @@ Every hook, called selector and KVC key was compared between the 21.41.5 and 21.
 | iSponsorBlock seek-bar colours | The bar views the markers were placed on are gone | Placed on the bar's own frame |
 | Gonerino | Blocking could crash the feed; keywords had no UI | Entries are removed from the feed's model; keyword, channel and video lists are in settings |
 | Return YouTube Dislike | Submitted votes were wrong (a dislike was sent as a like, a like as no vote) | Uses YouTube's status values |
+| Recommended videos sometimes missing | One ad, Shorts shelf or merch shelf in a feed section removed the whole section | Only that entry is removed |
+| Miniplayer sometimes did not expand on tap | iSponsorBlock let the player take touches YouTube had turned off | Limited to the SponsorBlock screen |
+| Premium promos on the watch page | They arrive through `YTWatchNextUpsellControllerImpl` and `YTPlaybackUpsellControllerImpl` | Both are blocked |
 
 ## YouTube 21.41.5 port
 

@@ -720,12 +720,14 @@ static void updateSkipSegments(YTInlinePlayerBarContainerView *self) {
 
 
 %hook YTPlayerView
-//https://stackoverflow.com/questions/11770743/capturing-touches-on-a-subview-outside-the-frame-of-its-superview-using-hittest
+// SponsorBlockViewController lays its controls out below the player, outside the player's bounds.
+// Everywhere else YouTube decides: it turns the player's touches off in the miniplayer, where a tap
+// has to reach the miniplayer to expand it.
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (self.clipsToBounds || self.hidden || self.alpha == 0) {
-        return nil;
-    }
-    
+    UIView *hit = %orig;
+    if (hit || self.hidden || self.alpha == 0) return hit;
+    if (![self.superview.nextResponder isKindOfClass:SponsorBlockViewController.class]) return nil;
+
     for (UIView *subview in self.subviews.reverseObjectEnumerator) {
         CGPoint subPoint = [subview convertPoint:point fromView:self];
         UIView *result = [subview hitTest:subPoint withEvent:event];

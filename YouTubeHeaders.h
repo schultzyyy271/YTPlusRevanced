@@ -63,16 +63,33 @@
 
 // ─── YouTube data model stubs ─────────────────────────────────────────────────
 
-// YTISectionListRenderer.contentsArray contains YTIItemSectionRenderer objects directly.
-// Confirmed from YTLite.dylib type encoding: B32@?0@"YTIItemSectionRenderer"8Q16^B24
-// There is no YTISectionListSupportedRenderers wrapper in YouTube 21.16.2.
+// 21.51.1: contentsArray holds YTISectionListSupportedRenderers wrappers
 @interface YTISectionListRenderer : NSObject
 @property (nonatomic, strong) NSMutableArray *contentsArray;
 @end
 
 @interface YTIItemSectionRenderer : NSObject
-@property (nonatomic, strong) NSArray *contentsArray;
-@property (nonatomic, assign) BOOL hasPromoType;
+@property (nonatomic, strong) NSMutableArray *contentsArray;
+@property (nonatomic, readonly) NSUInteger continuationsArray_Count;
+@end
+
+@interface YTIHorizontalListRenderer : NSObject
+@property (nonatomic, strong) NSMutableArray *itemsArray;
+@end
+
+@interface YTIShelfSupportedRenderers : NSObject
+@property (nonatomic, strong) YTIHorizontalListRenderer *horizontalListRenderer;
+@end
+
+@interface YTIShelfRenderer : NSObject
+@property (nonatomic, strong) YTIShelfSupportedRenderers *content;
+@end
+
+@interface YTISectionListSupportedRenderers : NSObject
+@property (nonatomic, assign) BOOL hasItemSectionRenderer;
+@property (nonatomic, strong) YTIItemSectionRenderer *itemSectionRenderer;
+@property (nonatomic, assign) BOOL hasShelfRenderer;
+@property (nonatomic, strong) YTIShelfRenderer *shelfRenderer;
 @end
 
 
