@@ -99,13 +99,14 @@
 + (id)pivotSupportedRenderersWithBrowseId:(NSString *)browseId title:(NSString *)title iconType:(NSInteger)iconType;
 @end
 
-@interface YTIPivotBarSupportedRenderers : NSObject
-- (id)pivotBarItemRenderer;
-- (id)pivotBarIconOnlyItemRenderer;
-@end
-
 @interface YTIPivotBarItemRenderer : NSObject
 @property (nonatomic, copy) NSString *pivotIdentifier;
+@property (nonatomic, copy) NSString *targetId;
+@end
+
+@interface YTIPivotBarSupportedRenderers : NSObject
+- (YTIPivotBarItemRenderer *)pivotBarItemRenderer;
+- (id)pivotBarIconOnlyItemRenderer;
 @end
 
 @interface YTIMenuConditionalServiceItemRenderer : NSObject

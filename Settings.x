@@ -1282,7 +1282,6 @@ static void YTPCloseApp(void) {
                 [rows addObject:[item checkmarkItemWithTitle:title titleDescription:nil selectBlock:^BOOL(YTSettingsCell *c, NSUInteger idx) {
                     if ((i == 1 && !ytpBool(@"reExplore") && !ytpBool(@"addExplore")) ||
                         (i == 2 && (ytpBool(@"removeShorts") || ytpBool(@"reExplore"))) ||
-                        (i == 3 && ytpBool(@"removeSubscriptions")) ||
                         (i == 4 && ytpBool(@"removeLibrary"))) {
                         YTAlertView *alertView = [%c(YTAlertView) infoDialog];
                         alertView.title = LOC(@"Warning");

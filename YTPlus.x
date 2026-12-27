@@ -4945,9 +4945,16 @@ static NSUInteger YTPIndexOfTab(NSArray *items, NSString *identifier) {
     }];
 }
 
-static void YTPlusEditPivotRenderer(YTIPivotBarRenderer *renderer) {
-    if (!renderer) return;
+// targetId of a tab that is only there so the app can open on it
+static NSString *const YTPHiddenTabID = @"ytplus-startup-tab";
+
+// Edits the tabs the app works with, and returns the ones to show
+static YTIPivotBarRenderer *YTPlusEditPivotRenderer(YTIPivotBarRenderer *renderer) {
+    if (!renderer) return nil;
     NSMutableArray *items = [renderer itemsArray];
+    [items removeObjectsAtIndexes:[items indexesOfObjectsPassingTest:^BOOL(YTIPivotBarSupportedRenderers *item, NSUInteger idx, BOOL *stop) {
+        return [[[item pivotBarItemRenderer] targetId] isEqualToString:YTPHiddenTabID];
+    }]];
 
     NSDictionary<NSString *, NSNumber *> *toRemove = @{
         @"FEshorts":        @(ytpBool(@"removeShorts") || ytpBool(@"reExplore")),
@@ -4966,31 +4973,34 @@ static void YTPlusEditPivotRenderer(YTIPivotBarRenderer *renderer) {
         [items insertObject:tab atIndex:MIN((NSUInteger)1, items.count)];
     }
 
-    // The app can only open on a tab that is in the bar, and YouTube no longer sends this one to every iPhone
+    // The app can only open on a tab it knows, and YouTube no longer sends this one to every iPhone.
+    // Added last and left out of the bar, so the other tabs keep matching their buttons.
+    YTIPivotBarRenderer *shown = renderer;
     NSString *subscriptions = @"FEsubscriptions";
-    if ([YTPStartupTabs()[ytpInt(@"pivotIndex")] isEqualToString:subscriptions] && !ytpBool(@"removeSubscriptions")
-        && YTPIndexOfTab(items, subscriptions) == NSNotFound) {
-        id tab = [%c(YTIPivotBarRenderer) pivotSupportedRenderersWithBrowseId:subscriptions title:LOC(@"FEsubscriptions") iconType:1155];
-        NSUInteger library = YTPIndexOfTab(items, @"FElibrary");
-        [items insertObject:tab atIndex:library == NSNotFound ? items.count : library];
+    if ([YTPStartupTabs()[ytpInt(@"pivotIndex")] isEqualToString:subscriptions] && YTPIndexOfTab(items, subscriptions) == NSNotFound) {
+        shown = [renderer copy];
+        YTIPivotBarSupportedRenderers *tab = [%c(YTIPivotBarRenderer) pivotSupportedRenderersWithBrowseId:subscriptions title:LOC(@"FEsubscriptions") iconType:1155];
+        [[tab pivotBarItemRenderer] setTargetId:YTPHiddenTabID];
+        [items addObject:tab];
     }
 
-    if (!YTPDiagOn) return;
+    if (!YTPDiagOn) return shown;
     NSMutableArray *tabs = [NSMutableArray array];
     for (YTIPivotBarSupportedRenderers *item in items) {
         NSString *labelled = [[item pivotBarItemRenderer] pivotIdentifier];
         [tabs addObject:labelled.length ? labelled : [NSString stringWithFormat:@"%@(icon)", [[item pivotBarIconOnlyItemRenderer] pivotIdentifier]]];
     }
-    YTPDiagLog(@"tab bar: %@ removeShorts=%d startup=%ld", [tabs componentsJoinedByString:@", "], ytpBool(@"removeShorts"), (long)ytpInt(@"pivotIndex"));
+    YTPDiagLog(@"tab bar: %@ hidden=%d removeShorts=%d startup=%ld", [tabs componentsJoinedByString:@", "], shown != renderer, ytpBool(@"removeShorts"), (long)ytpInt(@"pivotIndex"));
+    return shown;
 }
 
 %hook YTPivotBarView
-- (void)setRenderer:(YTIPivotBarRenderer *)renderer { YTPlusEditPivotRenderer(renderer); %orig; }
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer { %orig(YTPlusEditPivotRenderer(renderer)); }
 %end
 
 // The floating bar used on iOS 26.1+ (Liquid Glass) is a separate class
 %hook YTFloatingPivotBarView
-- (void)setRenderer:(YTIPivotBarRenderer *)renderer { YTPlusEditPivotRenderer(renderer); %orig; }
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer { %orig(YTPlusEditPivotRenderer(renderer)); }
 %end
 
 %hook YTPivotBarIndicatorView

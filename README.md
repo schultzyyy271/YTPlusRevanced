@@ -74,7 +74,7 @@ Every hook, called selector and KVC key was compared between the 21.41.5 and 21.
 | `hideShortsSearch`, `hideShortsMore` | The Shorts top bar is one ELM element | Removed at the protobuf level like the action bar |
 | `hideShortsLogo`, `hideShortsCamera` | ⚠️ Neither exists in the Shorts top bar any more | Shown as N/A |
 | Tab bar toggles on iOS 26.1+ | The floating tab bar is a separate class, and its tabs are icon-only items | Handles both |
-| Startup page → Subscriptions | YouTube can leave the Subscriptions tab out of the bar | Adds the tab |
+| Startup page → Subscriptions | YouTube can leave the Subscriptions tab out of the bar | Opens the page without showing a tab for it |
 | `noAds` | Videos whose response still listed ads failed to play, and a Shorts refresh could crash | Uses YouTube's own no-op ads coordinator; ads are filtered from a copy |
 | `dontSnapToChapter`, `premiumYTLogo` | The hooked methods no longer take effect | Hook the current player bar and logo controller |
 | DontEatMyContent | The video view is created later than the hook ran, so nothing happened | Set up once the video is active |
@@ -179,7 +179,8 @@ share it, and turning the switch off deletes it. It includes:
   Premium (`premium`) or opens the Shorts player (`reel`), its thumbnail names (`thumbs`), and the
   text of likely Premium promos.
 * **Playback errors**: the full error, and whether the server refused the video's streams.
-* **Tab bar**: the tabs left after editing, `(icon)` marking those YouTube sent as icon-only.
+* **Tab bar**: the tabs left after editing, `(icon)` marking those YouTube sent as icon-only. With
+  `hidden=1` the last one has no button and is only there to open on.
 * **On-screen dump**: the labels and identifiers of everything on screen at the moment of the shake.
 * **Shorts action-bar dump**: every button's class / `accessibilityLabel` / `accessibilityIdentifier`,
   so the Shorts-hide match strings can be set to the real values.
