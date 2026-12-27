@@ -111,6 +111,7 @@ static inline NSArray<NSString *> *ytpSpoofVersionList(void) {
 @property (nonatomic, weak, readwrite) YTAppViewController *parentViewController;
 @property (nonatomic, copy, readwrite) NSString *selectedPivotIdentifier;
 - (YTPivotBarView *)pivotBarView;
+- (id)pivotBarItemForIdentifier:(NSString *)pivotIdentifier;
 - (void)selectItemWithPivotIdentifier:(id)pivotIndentifier;
 @end
 

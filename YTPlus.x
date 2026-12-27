@@ -4902,36 +4902,56 @@ void YTPlusConfigureDownloadBtn(_ASDisplayView *view) {
 
 // ─── Tab Bar ──────────────────────────────────────────────────────────────────
 
+static NSArray<NSString *> *YTPStartupTabs(void) {
+    return @[@"FEwhat_to_watch", @"FEexplore", @"FEshorts", @"FEsubscriptions", @"FElibrary"];
+}
+
+// Any tab can be sent as either type: the floating bar of newer iPhones uses icon-only items throughout
+static NSUInteger YTPIndexOfTab(NSArray *items, NSString *identifier) {
+    return [items indexOfObjectPassingTest:^BOOL(YTIPivotBarSupportedRenderers *item, NSUInteger idx, BOOL *stop) {
+        return [[[item pivotBarItemRenderer] pivotIdentifier] isEqualToString:identifier]
+            || [[[item pivotBarIconOnlyItemRenderer] pivotIdentifier] isEqualToString:identifier];
+    }];
+}
+
 static void YTPlusEditPivotRenderer(YTIPivotBarRenderer *renderer) {
+    if (!renderer) return;
     NSMutableArray *items = [renderer itemsArray];
 
-    NSDictionary *toRemove = @{
-        @"FEshorts":        @[@(ytpBool(@"removeShorts")), @(ytpBool(@"reExplore"))],
-        @"FEsubscriptions": @[@(ytpBool(@"removeSubscriptions"))],
-        @"FEuploads":       @[@(ytpBool(@"removeUploads"))],
-        @"FElibrary":       @[@(ytpBool(@"removeLibrary"))]
+    NSDictionary<NSString *, NSNumber *> *toRemove = @{
+        @"FEshorts":        @(ytpBool(@"removeShorts") || ytpBool(@"reExplore")),
+        @"FEsubscriptions": @(ytpBool(@"removeSubscriptions")),
+        @"FEuploads":       @(ytpBool(@"removeUploads")),
+        @"FElibrary":       @(ytpBool(@"removeLibrary"))
     };
-
     for (NSString *identifier in toRemove) {
-        NSArray *values = toRemove[identifier];
-        BOOL shouldRemove = [values containsObject:@YES];
-        NSUInteger idx = [items indexOfObjectPassingTest:^BOOL(YTIPivotBarSupportedRenderers *r, NSUInteger i, BOOL *stop) {
-            if ([identifier isEqualToString:@"FEuploads"])
-                return shouldRemove && [[[r pivotBarIconOnlyItemRenderer] pivotIdentifier] isEqualToString:identifier];
-            else
-                return shouldRemove && [[[r pivotBarItemRenderer] pivotIdentifier] isEqualToString:identifier];
-        }];
+        NSUInteger idx = toRemove[identifier].boolValue ? YTPIndexOfTab(items, identifier) : NSNotFound;
         if (idx != NSNotFound) [items removeObjectAtIndex:idx];
     }
 
-    NSUInteger exploreIdx = [items indexOfObjectPassingTest:^BOOL(YTIPivotBarSupportedRenderers *r, NSUInteger i, BOOL *stop) {
-        return [[[r pivotBarItemRenderer] pivotIdentifier] isEqualToString:[%c(YTIBrowseRequest) browseIDForExploreTab]];
-    }];
-
-    if (exploreIdx == NSNotFound && (ytpBool(@"reExplore") || ytpBool(@"addExplore"))) {
-        YTIPivotBarSupportedRenderers *exploreTab = [%c(YTIPivotBarRenderer) pivotSupportedRenderersWithBrowseId:[%c(YTIBrowseRequest) browseIDForExploreTab] title:LOC(@"FEexplore") iconType:292];
-        [items insertObject:exploreTab atIndex:1];
+    NSString *explore = [%c(YTIBrowseRequest) browseIDForExploreTab];
+    if ((ytpBool(@"reExplore") || ytpBool(@"addExplore")) && YTPIndexOfTab(items, explore) == NSNotFound) {
+        id tab = [%c(YTIPivotBarRenderer) pivotSupportedRenderersWithBrowseId:explore title:LOC(@"FEexplore") iconType:292];
+        [items insertObject:tab atIndex:MIN((NSUInteger)1, items.count)];
     }
+
+    // The app can only open on a tab that is in the bar, and YouTube no longer sends this one to every iPhone
+    NSString *subscriptions = @"FEsubscriptions";
+    if ([YTPStartupTabs()[ytpInt(@"pivotIndex")] isEqualToString:subscriptions] && !ytpBool(@"removeSubscriptions")
+        && YTPIndexOfTab(items, subscriptions) == NSNotFound) {
+        id tab = [%c(YTIPivotBarRenderer) pivotSupportedRenderersWithBrowseId:subscriptions title:LOC(@"FEsubscriptions") iconType:1155];
+        NSUInteger library = YTPIndexOfTab(items, @"FElibrary");
+        [items insertObject:tab atIndex:library == NSNotFound ? items.count : library];
+    }
+
+#if YTP_DIAG
+    NSMutableArray *tabs = [NSMutableArray array];
+    for (YTIPivotBarSupportedRenderers *item in items) {
+        NSString *labelled = [[item pivotBarItemRenderer] pivotIdentifier];
+        [tabs addObject:labelled.length ? labelled : [NSString stringWithFormat:@"%@(icon)", [[item pivotBarIconOnlyItemRenderer] pivotIdentifier]]];
+    }
+    YTPDIAG(@"tab bar: %@ removeShorts=%d startup=%ld", [tabs componentsJoinedByString:@", "], ytpBool(@"removeShorts"), (long)ytpInt(@"pivotIndex"));
+#endif
 }
 
 %hook YTPivotBarView
@@ -4974,14 +4994,35 @@ static void YTPlusEditPivotRenderer(YTIPivotBarRenderer *renderer) {
 
 BOOL isTabSelected = NO;
 
+// The tabs can arrive after the bar appears, so this waits until the wanted one is there
+static void YTPSelectStartupTab(YTPivotBarViewController *bar) {
+    if (isTabSelected || ytpBool(@"shortsOnlyMode") || !bar.viewIfLoaded.window) return;
+    NSString *identifier = YTPStartupTabs()[ytpInt(@"pivotIndex")];
+    if (![bar pivotBarItemForIdentifier:identifier]) return;
+    isTabSelected = YES;
+    [bar selectItemWithPivotIdentifier:identifier];
+}
+
+%hook YTAppPivotBarController
+- (void)pivotBarViewController:(YTPivotBarViewController *)bar didUpdateWithRenderer:(id)renderer offline:(BOOL)offline {
+    %orig;
+    YTPSelectStartupTab(bar);
+}
+%end
+
 %hook YTPivotBarViewController
+// The user picked a tab before the startup one was there
+- (void)didTapItemWithRenderer:(id)renderer {
+    isTabSelected = YES;
+    %orig;
+}
+- (void)didTapItemWithIconOnlyItemRenderer:(id)renderer badgeNavigationCommand:(id)command interactionLoggingClientData:(id)clientData {
+    isTabSelected = YES;
+    %orig;
+}
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    if (!isTabSelected && !ytpBool(@"shortsOnlyMode")) {
-        NSArray *identifiers = @[@"FEwhat_to_watch", @"FEexplore", @"FEshorts", @"FEsubscriptions", @"FElibrary"];
-        [self selectItemWithPivotIdentifier:identifiers[ytpInt(@"pivotIndex")]];
-        isTabSelected = YES;
-    }
+    YTPSelectStartupTab(self);
     if (ytpBool(@"shortsOnlyMode")) {
         [self selectItemWithPivotIdentifier:@"FEshorts"];
         [self.parentViewController hidePivotBar];
