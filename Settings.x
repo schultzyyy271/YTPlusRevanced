@@ -985,7 +985,8 @@ static void YTPCloseApp(void) {
                 [self switchWithTitle:@"PlayerNoDownload" key:@"noPlayerDownloadButton"],
                 [self switchWithTitle:@"NoHints" key:@"noHints"],                [self switchWithTitle:@"AutoFullscreen" key:@"autoFullscreen"],
                 [self switchWithTitle:@"ExitFullscreen" key:@"exitFullscreen"],
-                [self switchWithTitle:@"NoDoubleTap2Seek" key:@"noDoubleTapToSeek"]
+                [self switchWithTitle:@"NoDoubleTap2Seek" key:@"noDoubleTapToSeek"],
+                [self switchWithTitle:@"FixPlayback" key:@"fixPlayback"]
             ];
             YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc]
                 initWithNavTitle:LOC(@"Player") pickerSectionTitle:nil rows:rows

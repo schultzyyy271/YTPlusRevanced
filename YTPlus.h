@@ -154,6 +154,7 @@ static inline NSArray<NSString *> *ytpSpoofVersionList(void) {
 @end
 
 @interface MLStreamingData : NSObject
+- (BOOL)hasHLSData;
 @property (nonatomic, strong, readonly) NSArray *selectableVideoFormats;
 @property (nonatomic, strong, readonly) MLFormat *selectedAudioFormat;
 @end

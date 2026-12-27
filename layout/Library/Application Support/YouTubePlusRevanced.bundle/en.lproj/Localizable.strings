@@ -781,6 +781,8 @@
 "TabIsHidden" = "That tab is currently hidden. Enable it first.";
 "ClearCacheOnStartup" = "Clear Cache on Startup";
 "ClearCacheOnStartupDesc" = "Automatically clears app cache each time YouTube launches.";
+"FixPlayback" = "Fix playback errors";
+"FixPlaybackDesc" = "For videos that stop with \"Something went wrong\". Always uses YouTube's other video format, which goes up to 1080p. Applies from the next video.";
 "DiagnosticLog" = "Diagnostic log";
 "DiagnosticLogDesc" = "Records what the tweak does, to help fix problems. Shake your phone to share the log. It can include text from your screen. Turning this off deletes it.";
 "Cache" = "Cache";

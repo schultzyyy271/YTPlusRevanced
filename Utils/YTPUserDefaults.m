@@ -173,6 +173,7 @@ static NSString *const kDefaultsSuiteName = @"com.community.youtubeplusrevanced"
         @"endScreenCards":          @NO,
         @"exitFullscreen":          @NO,
         @"extraSpeedOptions":       @NO,
+        @"fixPlayback":             @NO,
         @"hideAutoplay":            @NO,
         @"hidePrevNext":            @NO,
         @"miniplayer":              @NO,

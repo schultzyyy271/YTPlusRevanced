@@ -209,6 +209,55 @@ static void openVideoAsRegular(NSString *videoID, UIView *sourceView, id firstRe
 - (BOOL)playableInBackground { return ytpBool(@"backgroundPlayback") ? YES : %orig; }
 %end
 
+// ─── Playback Errors ("Something went wrong. Refresh and try again later") ────
+// The server can refuse the normal streams to an app that can't prove it is genuine, which a
+// sideloaded one often can't. It then asks for the video to be loaded again, and that response is
+// the error screen. The video's HLS streams still play, through AVPlayer.
+
+@interface MLPlayerReloadContext : NSObject
+- (instancetype)initWithStartPlayback:(BOOL)startPlayback refreshStreamingData:(BOOL)refreshStreamingData;
+@end
+
+@interface MLVideo : NSObject
+- (MLStreamingData *)streamingData;
+@end
+
+@interface MLHAMPlayerItem : NSObject
+- (MLVideo *)video;
+- (void)requestPlayerReloadWithContext:(MLPlayerReloadContext *)context;
+@end
+
+// Refused once: start the following videos on HLS as well, instead of interrupting each of them
+static BOOL ytpStreamsRefused = NO;
+
+static BOOL YTPUsesHLS(MLStreamingData *data) {
+    return (ytpStreamsRefused || ytpBool(@"fixPlayback")) && [data hasHLSData];
+}
+
+// MLPlayerPoolImpl picks AVPlayer over YouTube's own player when there are no DASH streams
+%hook MLStreamingData
+- (BOOL)hasSupportedAudioDASHStreams { return YTPUsesHLS(self) ? NO : %orig; }
+- (BOOL)hasSupportedVideoDASHStreams { return YTPUsesHLS(self) ? NO : %orig; }
+%end
+
+%hook MLHAMPlayerItem
+- (void)requestReloadPlayerResponseWithToken:(NSString *)token {
+    BOOL hasHLS = [[self video].streamingData hasHLSData];
+    YTPDIAG(@"playback: %@ server asked to load the video again, HLS=%d", [NSDate date], hasHLS);
+    if (!hasHLS) return %orig;
+    ytpStreamsRefused = YES;
+    // Rebuilds the player at the current time, as YouTube does when AirPlay starts
+    [self requestPlayerReloadWithContext:[[%c(MLPlayerReloadContext) alloc] initWithStartPlayback:NO refreshStreamingData:NO]];
+}
+%end
+
+%hook YTLocalPlaybackController
+- (void)failWithError:(NSError *)error {
+    YTPDIAG(@"playback: %@ failed, HLS forced=%d: %@", [NSDate date], ytpStreamsRefused || ytpBool(@"fixPlayback"), error);
+    %orig;
+}
+%end
+
 // ─── Disable Ads ──────────────────────────────────────────────────────────────
 
 %hook YTIPlayerResponse

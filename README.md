@@ -83,6 +83,7 @@ Every hook, called selector and KVC key was compared between the 21.41.5 and 21.
 | Return YouTube Dislike | Submitted votes were wrong (a dislike was sent as a like, a like as no vote) | Uses YouTube's status values |
 | Recommended videos sometimes missing | One ad, Shorts shelf or merch shelf in a feed section removed the whole section | Only that entry is removed |
 | Miniplayer sometimes did not expand on tap | iSponsorBlock let the player take touches YouTube had turned off | Limited to the SponsorBlock screen |
+| "Something went wrong. Refresh and try again later" after seeking or on the next video | The server can refuse its normal streams to sideloaded apps | Switches to the video's HLS streams (up to 1080p) when that happens; **Player → Fix playback errors** always uses them |
 | Premium promos on the watch page | They arrive through `YTWatchNextUpsellControllerImpl` and `YTPlaybackUpsellControllerImpl` | Both are blocked |
 
 ## YouTube 21.41.5 port
@@ -177,6 +178,7 @@ share it, and turning the switch off deletes it. It includes:
 * **Feed entries**: the template name of each entry, whether it was hidden (`hidden`), links to
   Premium (`premium`) or opens the Shorts player (`reel`), its thumbnail names (`thumbs`), and the
   text of likely Premium promos.
+* **Playback errors**: the full error, and whether the server refused the video's streams.
 * **Tab bar**: the tabs left after editing, `(icon)` marking those YouTube sent as icon-only.
 * **On-screen dump**: the labels and identifiers of everything on screen at the moment of the shake.
 * **Shorts action-bar dump**: every button's class / `accessibilityLabel` / `accessibilityIdentifier`,
