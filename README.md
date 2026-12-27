@@ -179,7 +179,8 @@ The diagnostics include:
 * **Fire logs** for the behaviorally-uncertain hooks (hideSortComments, stockVolumeHUD,
   disableRTL, RYD Shorts, YouPiP autonav) with their key values.
 * **Feed entries**: the template name of each entry, whether it was hidden (`hidden`), links to
-  Premium (`premium`) or has a thumbnail (`thumb`), plus the text of likely Premium promos.
+  Premium (`premium`) or opens the Shorts player (`reel`), its thumbnail names (`thumbs`), and the
+  text of likely Premium promos.
 * **On-screen dump**: the labels and identifiers of everything on screen at the moment of the shake.
 * **Shorts action-bar dump**: every button's class / `accessibilityLabel` / `accessibilityIdentifier`,
   so the Shorts-hide match strings can be set to the real values.

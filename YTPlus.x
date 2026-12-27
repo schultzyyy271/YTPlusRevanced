@@ -301,8 +301,44 @@ static BOOL YTPFiltersFeed(void) {
     return ytpBool(@"noAds") || ytpBool(@"hideShorts") || ytpBool(@"hideMerchShelf") || ytpBool(@"noContinueWatching");
 }
 
+static BOOL YTPMatches(NSString *desc, NSRegularExpression *regex) {
+    return [regex firstMatchInString:desc options:0 range:NSMakeRange(0, desc.length)] != nil;
+}
+
+// Tag of the reelWatchEndpoint field (139608561), which opens the Shorts player, as printed in element data
+static NSString *const YTPReelEndpointTag = @"\\212\\237\\310\\224\\004";
+
+// The newer feed layout sends a Short in the same templates as a regular video. Only pass single
+// entries: a section or shelf that mixes both would match because of one Short.
+static BOOL YTPIsShortsCard(NSString *desc) {
+    static NSRegularExpression *cardRegex = nil, *shortsThumbRegex = nil, *videoThumbRegex = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cardRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:lockup|lockup_with_attachment|compact_video|video_card|video_with_context)\\.eml" options:0 error:nil];
+        shortsThumbRegex = [NSRegularExpression regularExpressionWithPattern:@"/(?:frame0|oar(?:default|[1-3]))\\.(?:jpg|webp)" options:0 error:nil];
+        videoThumbRegex = [NSRegularExpression regularExpressionWithPattern:@"/(?:mq|hq|sd|maxres)[a-z0-9_]*\\.(?:jpg|webp)" options:0 error:nil];
+    });
+    if ([desc containsString:@"shorts_pivot_item"]) return NO;   // the Shorts tab of a channel
+    if ([desc containsString:@"horizontal_shelf.eml"])           // a row of videos: only if all are Shorts
+        return YTPMatches(desc, shortsThumbRegex) && !YTPMatches(desc, videoThumbRegex);
+    if (!YTPMatches(desc, cardRegex)) return NO;
+    return YTPMatches(desc, shortsThumbRegex)
+        || ([desc containsString:YTPReelEndpointTag] && !YTPMatches(desc, videoThumbRegex));
+}
+
+// A row that advertises Premium has its icon and its page, but no video. The buttons under the
+// player also link to Premium.
+static BOOL YTPIsPremiumRow(NSString *desc) {
+    return [desc containsString:@"SPunlimited"] && [desc containsString:@"UNLIMITED"]
+        && ![desc containsString:@"/vi/"] && ![desc containsString:@"/vi_webp/"] && ![desc containsString:@"action_bar"];
+}
+
 static BOOL YTPIsHiddenShelf(NSString *desc) {
-    if (ytpBool(@"hideShorts") && ([desc containsString:@"shorts_shelf"] || [desc containsString:@"shorts_grid"])) return YES;
+    if (ytpBool(@"hideShorts")) {
+        for (NSString *name in @[@"shorts_shelf", @"shorts_grid", @"shorts_video_cell", @"inline_shorts"])
+            if ([desc containsString:name]) return YES;
+        if ([desc containsString:@"shelf_header.eml"] && [desc containsString:@"youtube_shorts_"]) return YES;
+    }
     if (ytpBool(@"hideMerchShelf") && isMerchShelfDescription(desc)) return YES;
     return ytpBool(@"noContinueWatching") && [desc containsString:@"horizontal_card_list"];
 }
@@ -313,29 +349,35 @@ static BOOL YTPIsAdEntry(id entry, NSString *desc) {
         YTIElementRenderer *element = ((YTIElementRenderer *(*)(id, SEL))objc_msgSend)(entry, @selector(elementRenderer));
         if (element.hasCompatibilityOptions && element.compatibilityOptions.hasAdLoggingData) return YES;
     }
-    return isAdDescription(desc);
+    return isAdDescription(desc) || YTPIsPremiumRow(desc);
 }
 
 #if YTP_DIAG
 // Names the element templates in the feeds, so a promo that gets through can be identified.
 // premium=1 only means the entry links to Premium somewhere, which a video's own menu can do too;
-// thumb=0 with premium=1 is what a promo looks like, so those entries also log their text.
+// without a video thumbnail it is probably a promo, so those entries also log their text.
 static void YTPLogFeedEntry(NSString *desc, BOOL hidden) {
-    static NSRegularExpression *nameRegex = nil, *textRegex = nil;
+    static NSRegularExpression *nameRegex = nil, *textRegex = nil, *thumbRegex = nil;
     static NSMutableSet *seen = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         // Element data is printed with escapes: skip the escaped or printable length byte before the name
         nameRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:\\\\(?:[0-7]{3}|[a-z]))*[^a-z\\\\]?([a-z][a-z0-9_]*)\\.eml" options:0 error:nil];
         textRegex = [NSRegularExpression regularExpressionWithPattern:@"[A-Za-z][A-Za-z0-9,'.!?&-]*(?: [A-Za-z0-9,'.!?&-]+)+" options:0 error:nil];
+        thumbRegex = [NSRegularExpression regularExpressionWithPattern:@"/vi(?:_webp)?/[^/ ]+/([a-z0-9_]+)\\." options:0 error:nil];
         seen = [NSMutableSet set];
     });
     NSRange all = NSMakeRange(0, desc.length);
     NSTextCheckingResult *match = [nameRegex firstMatchInString:desc options:0 range:all];
     NSString *name = match ? [desc substringWithRange:[match rangeAtIndex:1]] : [desc substringToIndex:MIN(desc.length, (NSUInteger)80)];
-    BOOL premium = [desc containsString:@"SPunlimited"], thumb = [desc containsString:@"ytimg.com/"];
-    NSMutableString *line = [NSMutableString stringWithFormat:@"feed entry %@ hidden=%d premium=%d thumb=%d", name, hidden, premium, thumb];
-    if (premium && !thumb) {
+    BOOL premium = [desc containsString:@"SPunlimited"];
+    NSMutableOrderedSet *thumbs = [NSMutableOrderedSet orderedSet];
+    [thumbRegex enumerateMatchesInString:desc options:0 range:all usingBlock:^(NSTextCheckingResult *result, NSMatchingFlags flags, BOOL *stop) {
+        [thumbs addObject:[desc substringWithRange:[result rangeAtIndex:1]]];
+    }];
+    NSMutableString *line = [NSMutableString stringWithFormat:@"feed entry %@ hidden=%d premium=%d reel=%d thumbs=%@", name, hidden, premium,
+        [desc containsString:YTPReelEndpointTag], [thumbs.array componentsJoinedByString:@","]];
+    if (premium && !thumbs.count) {
         NSMutableOrderedSet *texts = [NSMutableOrderedSet orderedSet];
         [textRegex enumerateMatchesInString:desc options:0 range:all usingBlock:^(NSTextCheckingResult *result, NSMatchingFlags flags, BOOL *stop) {
             [texts addObject:[desc substringWithRange:result.range]];
@@ -354,7 +396,7 @@ static void YTPLogFeedEntry(NSString *desc, BOOL hidden) {
 static NSIndexSet *YTPHiddenEntries(NSArray *entries) {
     return [entries indexesOfObjectsPassingTest:^BOOL(id entry, NSUInteger idx, BOOL *stop) {
         NSString *desc = [entry description];
-        BOOL hidden = YTPIsAdEntry(entry, desc) || YTPIsHiddenShelf(desc);
+        BOOL hidden = YTPIsAdEntry(entry, desc) || YTPIsHiddenShelf(desc) || (ytpBool(@"hideShorts") && YTPIsShortsCard(desc));
 #if YTP_DIAG
         YTPLogFeedEntry(desc, hidden);
 #endif
