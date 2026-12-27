@@ -14,7 +14,7 @@ PACKAGE_VERSION = $(YOUTUBE_VERSION)
 
 # ── Diagnostic build ──────────────────────────────────────────────────────────
 # Build with `DIAG=1` to enable the one-shot diagnostic logger (see YTPDiag.h).
-# Shake the device after testing to copy all diagnostics to the clipboard.
+# Shake the device after testing to share all diagnostics as a file.
 ifeq ($(DIAG),1)
 DIAG_CFLAG = -DYTP_DIAG=1
 endif

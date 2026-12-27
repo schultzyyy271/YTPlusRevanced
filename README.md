@@ -165,8 +165,8 @@ THEOS_PACKAGE_SCHEME=rootless make clean package DEBUG=0 FINALPACKAGE=1 DIAG=1
 Then, in a single session:
 
 1. Open a normal video, open its **comments**, open a **Short**, and open **YouTube Settings**.
-2. **Shake the device.** An alert confirms how many diagnostic lines were copied to the
-   clipboard. Paste that text back to the dev.
+2. **Shake the device while the problem is on screen.** The share sheet opens with
+   `YTPlusDiag.txt`; send that file to the dev. The text is also copied to the clipboard.
 
 The diagnostics include:
 
@@ -178,6 +178,9 @@ The diagnostics include:
   `UNBOUND` *by design* — what matters is that each feature's **current-signature** hook binds.
 * **Fire logs** for the behaviorally-uncertain hooks (hideSortComments, stockVolumeHUD,
   disableRTL, RYD Shorts, YouPiP autonav) with their key values.
+* **Feed entries**: the template name of each entry, whether it was hidden (`hidden`), links to
+  Premium (`premium`) or has a thumbnail (`thumb`), plus the text of likely Premium promos.
+* **On-screen dump**: the labels and identifiers of everything on screen at the moment of the shake.
 * **Shorts action-bar dump**: every button's class / `accessibilityLabel` / `accessibilityIdentifier`,
   so the Shorts-hide match strings can be set to the real values.
 

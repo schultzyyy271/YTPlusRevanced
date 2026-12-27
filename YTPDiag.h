@@ -2,8 +2,8 @@
 //
 // Flip YTP_DIAG to 1 to build a diagnostic build, install once, then:
 //   1. Open a normal video, open the comments, open a Short, open YT Settings.
-//   2. SHAKE the device — all collected diagnostics are copied to the clipboard
-//      (an alert confirms the line count). Paste that to the dev.
+//   2. SHAKE the device while the problem is on screen — the share sheet opens with
+//      YTPlusDiag.txt (also copied to the clipboard). Send that file to the dev.
 // The same text is also NSLog'd with the [YTPDIAG] tag and written to
 //   <app>/Documents/YTPlusDiag.log  (retrievable via iMazing/3uTools/Finder).
 //

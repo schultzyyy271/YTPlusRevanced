@@ -317,18 +317,32 @@ static BOOL YTPIsAdEntry(id entry, NSString *desc) {
 }
 
 #if YTP_DIAG
-// Names the element templates in the feeds, so a promo that gets through can be identified
+// Names the element templates in the feeds, so a promo that gets through can be identified.
+// premium=1 only means the entry links to Premium somewhere, which a video's own menu can do too;
+// thumb=0 with premium=1 is what a promo looks like, so those entries also log their text.
 static void YTPLogFeedEntry(NSString *desc, BOOL hidden) {
-    static NSRegularExpression *regex = nil;
+    static NSRegularExpression *nameRegex = nil, *textRegex = nil;
     static NSMutableSet *seen = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        regex = [NSRegularExpression regularExpressionWithPattern:@"[A-Za-z0-9_.-]+\\.eml" options:0 error:nil];
+        // Element data is printed with escapes: skip the escaped or printable length byte before the name
+        nameRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:\\\\(?:[0-7]{3}|[a-z]))*[^a-z\\\\]?([a-z][a-z0-9_]*)\\.eml" options:0 error:nil];
+        textRegex = [NSRegularExpression regularExpressionWithPattern:@"[A-Za-z][A-Za-z0-9,'.!?&-]*(?: [A-Za-z0-9,'.!?&-]+)+" options:0 error:nil];
         seen = [NSMutableSet set];
     });
-    NSTextCheckingResult *match = [regex firstMatchInString:desc options:0 range:NSMakeRange(0, desc.length)];
-    NSString *name = match ? [desc substringWithRange:match.range] : [desc substringToIndex:MIN(desc.length, (NSUInteger)80)];
-    NSString *line = [NSString stringWithFormat:@"feed entry %@ hidden=%d premium=%d", name, hidden, [desc containsString:@"SPunlimited"]];
+    NSRange all = NSMakeRange(0, desc.length);
+    NSTextCheckingResult *match = [nameRegex firstMatchInString:desc options:0 range:all];
+    NSString *name = match ? [desc substringWithRange:[match rangeAtIndex:1]] : [desc substringToIndex:MIN(desc.length, (NSUInteger)80)];
+    BOOL premium = [desc containsString:@"SPunlimited"], thumb = [desc containsString:@"ytimg.com/"];
+    NSMutableString *line = [NSMutableString stringWithFormat:@"feed entry %@ hidden=%d premium=%d thumb=%d", name, hidden, premium, thumb];
+    if (premium && !thumb) {
+        NSMutableOrderedSet *texts = [NSMutableOrderedSet orderedSet];
+        [textRegex enumerateMatchesInString:desc options:0 range:all usingBlock:^(NSTextCheckingResult *result, NSMatchingFlags flags, BOOL *stop) {
+            [texts addObject:[desc substringWithRange:result.range]];
+            *stop = texts.count == 12;
+        }];
+        [line appendFormat:@" text=%@", [texts.array componentsJoinedByString:@" | "]];
+    }
     @synchronized (seen) {
         if ([seen containsObject:line]) return;
         [seen addObject:line];
@@ -5215,7 +5229,7 @@ static NSURL *fixedCoverURL(NSURL *originalURL) {
 // ─── Constructor ──────────────────────────────────────────────────────────────
 
 #if YTP_DIAG
-// Shake-to-export: copies all collected diagnostics to the clipboard. In a %group (not
+// Shake-to-export: shares all collected diagnostics as a file. In a %group (not
 // ungrouped) so it is registered ONLY via the explicit %init(Diag) below — an ungrouped hook
 // would be auto-registered in the main %init, leaving a dangling reference when DIAG=0 strips
 // this block. Also placed near the end so it is never the first %hook (Logos preamble).
@@ -5224,16 +5238,24 @@ static NSURL *fixedCoverURL(NSURL *originalURL) {
 - (void)motionEnded:(UIEventSubtype)motion withEvent:(UIEvent *)event {
     %orig;
     if (motion != UIEventSubtypeMotionShake) return;
-    NSString *text = YTPDiagText();
-    [UIPasteboard generalPasteboard].string = text;
-    NSInteger lines = text.length ? [text componentsSeparatedByString:@"\n"].count : 0;
     UIViewController *top = self.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"YTPlus Diagnostics"
-        message:[NSString stringWithFormat:@"%ld lines copied to clipboard.\nPaste to the dev.", (long)lines]
-        preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    [top presentViewController:a animated:YES completion:nil];
+    if (!top || [top isKindOfClass:[UIActivityViewController class]]) return;
+
+    // What is on screen right now. Numbered, because the dump skips anything already logged under a tag.
+    static int shakes = 0;
+    YTPDiagLog(@"===== ON SCREEN, SHAKE %d =====", ++shakes);
+    YTPDiagDumpTree(self, [NSString stringWithFormat:@"screen%d", shakes]);
+
+    // A file, because chat apps split or cut text this long
+    NSString *text = YTPDiagText();
+    [UIPasteboard generalPasteboard].string = text;
+    NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"YTPlusDiag.txt"]];
+    if (![text writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) return;
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    share.popoverPresentationController.sourceView = self;
+    share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds), 1, 1);
+    [top presentViewController:share animated:YES completion:nil];
 }
 %end
 %end
