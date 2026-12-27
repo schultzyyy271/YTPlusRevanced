@@ -12,13 +12,6 @@ YOUTUBE_VERSION = 21.51.1
 endif
 PACKAGE_VERSION = $(YOUTUBE_VERSION)
 
-# ── Diagnostic build ──────────────────────────────────────────────────────────
-# Build with `DIAG=1` to enable the one-shot diagnostic logger (see YTPDiag.h).
-# Shake the device after testing to share all diagnostics as a file.
-ifeq ($(DIAG),1)
-DIAG_CFLAG = -DYTP_DIAG=1
-endif
-
 # ── Package metadata ──────────────────────────────────────────────────────────
 TWEAK_NAME       = YouTubePlusRevanced
 DISPLAY_NAME     = YouTube
@@ -88,7 +81,6 @@ $(TWEAK_NAME)_CFLAGS = \
 	-fobjc-arc \
 	-DTWEAK_VERSION=$(PACKAGE_VERSION) \
 	-DSIDELOAD=1 \
-	$(DIAG_CFLAG) \
 	-Wno-deprecated-declarations \
 	-Wno-module-import-in-extern-c \
 	-Wno-unknown-warning-option \

@@ -781,4 +781,6 @@
 "TabIsHidden" = "That tab is currently hidden. Enable it first.";
 "ClearCacheOnStartup" = "Clear Cache on Startup";
 "ClearCacheOnStartupDesc" = "Automatically clears app cache each time YouTube launches.";
+"DiagnosticLog" = "Diagnostic log";
+"DiagnosticLogDesc" = "Records what the tweak does, to help fix problems. Shake your phone to share the log. It can include text from your screen. Turning this off deletes it.";
 "Cache" = "Cache";

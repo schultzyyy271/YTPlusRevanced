@@ -166,10 +166,10 @@ README "Architecture" section.)
 
 ## 6. Bump version metadata
 `Makefile` (`YOUTUBE_VERSION`), `control` (`Version:`), `README.md`, `.github/workflows/build.yml`,
-`build-rel.sh`, `build-diag.sh`.
+`build-rel.sh`.
 
 ## 7. Build
-**Cloud (no local setup):** push to GitHub → Actions builds both release + DIAG `.deb`s (matrix).
+**Cloud (no local setup):** push to GitHub → Actions builds the `.deb`.
 **Local (WSL):** see `ytplus-wsl-build` memory. Key gotchas:
 - WSL2 needs virtualization (Virtual Machine Platform feature + reboot).
 - **Build on native ext4, NOT `/mnt/c`** (drvfs 777 perms make `dpkg-deb` reject the control dir).
@@ -177,12 +177,13 @@ README "Architecture" section.)
 ```bash
 # from a copy on ext4:
 export THEOS=~/theos PATH=$THEOS/bin:$PATH THEOS_PACKAGE_SCHEME=rootless
-make clean package DEBUG=0 FINALPACKAGE=1 DIAG=0 YOUTUBE_VERSION=<ver>   # DIAG=1 for diagnostic
+make clean package DEBUG=0 FINALPACKAGE=1 YOUTUBE_VERSION=<ver>
 ```
 
 ## 8. Verify runtime behaviour (the part the binary can't tell you)
-Build with `DIAG=1`, sideload, then in one session: open a video → comments → a Short → Settings,
-and **shake the device** — all diagnostics copy to the clipboard. It reports which hooks fired, the
+Sideload, turn on **Diagnostic log** in the tweak's settings, restart YouTube, then in one session:
+open a video → comments → a Short → Settings,
+and **shake the device** to share the log. It reports which hooks fired, the
 binding self-check for every hook, and dumps the Shorts action-bar button labels (so locale-correct
 `accessibilityLabel` matches can be set). See `YTPDiag.h`.
 

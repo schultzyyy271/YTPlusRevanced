@@ -31,17 +31,11 @@ env:
 
 jobs:
   build:
-    name: Build deb (${{ inputs.scheme || 'rootless' }}, ${{ matrix.diag && 'diag' || 'release' }})
+    name: Build deb (${{ inputs.scheme || 'rootless' }})
     # Linux, not macOS: since November 2026 GitHub's macOS runners are often unavailable and
     # jobs are cancelled after 15 minutes without starting. 24.04 is pinned because the iOS
     # toolchain below is known to work on it.
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        diag: [false, true]
-    env:
-      DIAG: ${{ matrix.diag && '1' || '0' }}
 
     steps:
       # ── 1. Checkout ────────────────────────────────────────────────────────
@@ -98,11 +92,9 @@ jobs:
             rootful)  unset THEOS_PACKAGE_SCHEME ;;
           esac
 
-          echo "Building with DIAG=${DIAG}"
           make clean package \
             DEBUG=0 \
             FINALPACKAGE=1 \
-            DIAG="${DIAG}" \
             YOUTUBE_VERSION="${YOUTUBE_VERSION}"
 
       # ── 5. Verify deb has the dylib ───────────────────────────────────────────
@@ -145,12 +137,8 @@ jobs:
         run: |
           mkdir -p artifacts
           DEB=$(find packages/ .theos/debs/ -name "*.deb" 2>/dev/null | head -1)
-          SUFFIX=""
-          [ "$DIAG" = "1" ] && SUFFIX="-DIAG"
-          BASE=$(basename "$DEB" .deb)
-          OUT="${BASE}${SUFFIX}.deb"
-          cp "$DEB" "artifacts/${OUT}"
-          echo "deb_name=${OUT}" >> "$GITHUB_OUTPUT"
+          cp "$DEB" artifacts/
+          echo "deb_name=$(basename "$DEB")" >> "$GITHUB_OUTPUT"
 
       - name: Upload deb
         uses: actions/upload-artifact@v4

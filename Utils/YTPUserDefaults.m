@@ -209,6 +209,7 @@ static NSString *const kDefaultsSuiteName = @"com.community.youtubeplusrevanced"
         @"hideSortComments":        @NO,
         @"hideSubs":                @NO,
         @"clearCacheOnStartup":     @NO,
+        @"diagnosticLog":           @NO,
         @"removeShorts":            @NO,
         @"removeIndicators":        @NO,
         @"removeLabels":            @NO,

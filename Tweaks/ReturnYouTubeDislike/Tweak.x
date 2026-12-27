@@ -126,15 +126,13 @@ static void setTextColor(NSMutableAttributedString *text) {
 
 - (ELMCellNode *)nodeForItemAtIndexPath:(NSIndexPath *)indexPath {
     ELMCellNode *node = %orig;
-#if YTP_DIAG
-    {
+    if (YTPDiagOn) {
         NSString *aid = self.accessibilityIdentifier ?: @"";
         if ([aid containsString:@"action"] || [aid containsString:@"details"]) {
-            YTPDIAG(@"RYD: action-bar collection id=\"%@\" — dumping cell node tree:", aid);
-            YTPDIAG_NODES(node, @"RYD-cell");
+            YTPDiagLog(@"RYD: action-bar collection id=\"%@\" — dumping cell node tree:", aid);
+            YTPDiagDumpNodes(node, @"RYD-cell", 0);
         }
     }
-#endif
     if (isVideoScrollableActionBar(self) && RYDTweakEnabled()) {
         int pairMode = -1;
         BOOL isDislikeButtonModified = NO;

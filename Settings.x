@@ -2,6 +2,7 @@
 // Adapted from YTLite open-source by dayanch96, modded by Schultzy.
 
 #import "YTPlus.h"
+#import "YTPDiag.h"
 #import "ChannelManager.h"
 #import "VideoManager.h"
 #import "WordManager.h"
@@ -171,6 +172,7 @@ static void YTPCloseApp(void) {
                 return NO;   // the switch stays off until confirmed
             } else {
                 ytpSetBool(enabled, key);
+                if ([key isEqualToString:@"diagnosticLog"]) YTPDiagSetEnabled(enabled);
                 if ([key isEqualToString:@"noAds"]) {
                     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
                         NSString *cachePath = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
@@ -1299,6 +1301,8 @@ static void YTPCloseApp(void) {
             return YES;
         }];
     [sectionItems addObject:startup];
+
+    [sectionItems addObject:[self switchWithTitle:@"DiagnosticLog" key:@"diagnosticLog"]];
 
     [sectionItems addObject:space];
 

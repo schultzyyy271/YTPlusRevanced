@@ -1,10 +1,9 @@
 // YTPDiagHooks.h — AUTO-GENERATED snapshot of every app-class hook in the project.
 // Regenerate with the awk extractor over *.x/*.xm (see README diagnostic section).
-// Used only by the diagnostic build (YTP_DIAG=1) to verify on-device that each hooked
+// Used only by the diagnostic log (YTPDiag.h) to verify on-device that each hooked
 // (class, selector) still binds to a method present in the installed YouTube binary.
 #import <Foundation/Foundation.h>
 
-#if YTP_DIAG
 static const char *const kYTPHookPairs[][2] = {
     {"YTAppSettingsPresentationData", "settingsCategoryOrder"},
     {"YTSettingsCell", "layoutSubviews"},
@@ -372,4 +371,3 @@ static const char *const kYTPHookPairs[][2] = {
     {"YTSettingsSectionItem", "switchItemWithTitle:titleDescription:accessibilityIdentifier:switchOn:switchBlock:settingItemId:"},
 };
 #define kYTPHookPairCount (sizeof(kYTPHookPairs)/sizeof(kYTPHookPairs[0]))
-#endif

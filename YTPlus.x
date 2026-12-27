@@ -13,48 +13,38 @@
 #import "YTPDiag.h"
 #import "YTPDiagHooks.h"
 
-#if YTP_DIAG
-// ─── Diagnostics (YTP_DIAG=1 builds only) ─────────────────────────────────────
-static NSMutableArray<NSString *> *gYTPDiag;
-static NSMutableSet<NSString *> *gYTPDiagSeen;
-static NSLock *YTPDiagLock(void) {
-    static NSLock *lock; static dispatch_once_t once;
-    dispatch_once(&once, ^{ lock = [NSLock new]; gYTPDiag = [NSMutableArray array]; gYTPDiagSeen = [NSMutableSet set]; });
-    return lock;
+// ─── Diagnostics (see YTPDiag.h) ──────────────────────────────────────────────
+BOOL YTPDiagOn = NO;
+
+static NSString *YTPDiagPath(void) {
+    return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"YTPlusDiag.log"];
+}
+// Lines already in the log since it was started. Also guards the file.
+static NSMutableSet<NSString *> *YTPDiagSeen(void) {
+    static NSMutableSet *seen = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ seen = [NSMutableSet set]; });
+    return seen;
 }
 void YTPDiagLog(NSString *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    NSLock *lock = YTPDiagLock();
-    [lock lock];
-    [gYTPDiag addObject:msg];
-    if (gYTPDiag.count > 5000) [gYTPDiag removeObjectsInRange:NSMakeRange(0, 1000)];
-    [lock unlock];
+    NSMutableSet *seen = YTPDiagSeen();
+    @synchronized (seen) {
+        if (!YTPDiagOn || [seen containsObject:msg]) return;
+        [seen addObject:msg];
+        FILE *f = fopen(YTPDiagPath().UTF8String, "a");
+        if (f) { fprintf(f, "%s\n", msg.UTF8String); fclose(f); }
+    }
     NSLog(@"[YTPDIAG] %@", msg);
-    NSString *path = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"YTPlusDiag.log"];
-    FILE *f = fopen(path.UTF8String, "a");
-    if (f) { fprintf(f, "%s\n", msg.UTF8String); fclose(f); }
-}
-NSString *YTPDiagText(void) {
-    NSLock *lock = YTPDiagLock();
-    [lock lock];
-    NSString *t = [gYTPDiag componentsJoinedByString:@"\n"];
-    [lock unlock];
-    return t ?: @"";
 }
 void YTPDiagDumpTree(id root, NSString *tag) {
     if (![root isKindOfClass:[UIView class]]) return;
     for (UIView *v in [(UIView *)root subviews]) {
         NSString *label = v.accessibilityLabel ?: @"";
         NSString *ident = v.accessibilityIdentifier ?: @"";
-        NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@", tag, NSStringFromClass(v.class), label, ident];
-        NSLock *lock = YTPDiagLock();
-        [lock lock];
-        BOOL fresh = ![gYTPDiagSeen containsObject:key];
-        if (fresh) [gYTPDiagSeen addObject:key];
-        [lock unlock];
-        if (fresh && (label.length || ident.length))
+        if (label.length || ident.length)
             YTPDiagLog(@"[%@] %@ label=\"%@\" id=\"%@\" hidden=%d", tag, NSStringFromClass(v.class), label, ident, v.hidden);
         YTPDiagDumpTree(v, tag);
     }
@@ -65,17 +55,7 @@ void YTPDiagDumpNodes(id node, NSString *tag, int depth) {
     NSString *ident = @"";
     if ([node respondsToSelector:@selector(accessibilityIdentifier)])
         ident = [node accessibilityIdentifier] ?: @"";
-    NSString *key = [NSString stringWithFormat:@"N|%@|%d|%@|%@", tag, depth, cls, ident];
-    NSLock *lock = YTPDiagLock();
-    [lock lock];
-    BOOL fresh = ![gYTPDiagSeen containsObject:key];
-    if (fresh) [gYTPDiagSeen addObject:key];
-    [lock unlock];
-    if (fresh) {
-        NSMutableString *pad = [NSMutableString string];
-        for (int i = 0; i < depth; i++) [pad appendString:@"  "];
-        YTPDiagLog(@"[%@]%@%@ id=\"%@\"", tag, pad, cls, ident);
-    }
+    YTPDiagLog(@"[%@]%@%@ id=\"%@\"", tag, [@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0], cls, ident);
     if ([node respondsToSelector:@selector(yogaChildren)])
         for (id child in [node yogaChildren]) YTPDiagDumpNodes(child, tag, depth + 1);
 }
@@ -96,11 +76,23 @@ static void YTPDiagRunHookSelfCheck(void) {
     }
     YTPDiagLog(@"===== SELF-CHECK DONE: %d bound, %d unbound, %d missing-class =====", ok, unbound, missingCls);
 }
-
-// NOTE: the shake-to-export %hook UIWindow lives near the end of this file (before %ctor),
-// NOT here. If it were the first %hook in the file, Logos would emit its preamble inside this
-// #if YTP_DIAG block and a DIAG=0 build would strip it, breaking every later hook.
-#endif
+void YTPDiagSetEnabled(BOOL enabled) {
+    NSMutableSet *seen = YTPDiagSeen();
+    @synchronized (seen) {
+        [seen removeAllObjects];
+        // Earlier sessions are kept, because after a crash the last one shows what led to it
+        NSFileManager *files = [NSFileManager defaultManager];
+        if (!enabled || [files attributesOfItemAtPath:YTPDiagPath() error:nil].fileSize > 1024 * 1024)
+            [files removeItemAtPath:YTPDiagPath() error:nil];
+        YTPDiagOn = enabled;
+    }
+    if (!enabled) return;
+    YTPDiagLog(@"\n===== %@, tweak %s, iOS %@ =====", [NSDate date], OS_STRINGIFY(TWEAK_VERSION), [NSProcessInfo processInfo].operatingSystemVersionString);
+    // A few seconds after launch, once all classes are realized
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (YTPDiagOn) YTPDiagRunHookSelfCheck();
+    });
+}
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -352,20 +344,17 @@ static BOOL YTPIsAdEntry(id entry, NSString *desc) {
     return isAdDescription(desc) || YTPIsPremiumRow(desc);
 }
 
-#if YTP_DIAG
 // Names the element templates in the feeds, so a promo that gets through can be identified.
 // premium=1 only means the entry links to Premium somewhere, which a video's own menu can do too;
 // without a video thumbnail it is probably a promo, so those entries also log their text.
 static void YTPLogFeedEntry(NSString *desc, BOOL hidden) {
     static NSRegularExpression *nameRegex = nil, *textRegex = nil, *thumbRegex = nil;
-    static NSMutableSet *seen = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         // Element data is printed with escapes: skip the escaped or printable length byte before the name
         nameRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:\\\\(?:[0-7]{3}|[a-z]))*[^a-z\\\\]?([a-z][a-z0-9_]*)\\.eml" options:0 error:nil];
         textRegex = [NSRegularExpression regularExpressionWithPattern:@"[A-Za-z][A-Za-z0-9,'.!?&-]*(?: [A-Za-z0-9,'.!?&-]+)+" options:0 error:nil];
         thumbRegex = [NSRegularExpression regularExpressionWithPattern:@"/vi(?:_webp)?/[^/ ]+/([a-z0-9_]+)\\." options:0 error:nil];
-        seen = [NSMutableSet set];
     });
     NSRange all = NSMakeRange(0, desc.length);
     NSTextCheckingResult *match = [nameRegex firstMatchInString:desc options:0 range:all];
@@ -385,21 +374,14 @@ static void YTPLogFeedEntry(NSString *desc, BOOL hidden) {
         }];
         [line appendFormat:@" text=%@", [texts.array componentsJoinedByString:@" | "]];
     }
-    @synchronized (seen) {
-        if ([seen containsObject:line]) return;
-        [seen addObject:line];
-    }
-    YTPDIAG(@"%@", line);
+    YTPDiagLog(@"%@", line);
 }
-#endif
 
 static NSIndexSet *YTPHiddenEntries(NSArray *entries) {
     return [entries indexesOfObjectsPassingTest:^BOOL(id entry, NSUInteger idx, BOOL *stop) {
         NSString *desc = [entry description];
         BOOL hidden = YTPIsAdEntry(entry, desc) || YTPIsHiddenShelf(desc) || (ytpBool(@"hideShorts") && YTPIsShortsCard(desc));
-#if YTP_DIAG
-        YTPLogFeedEntry(desc, hidden);
-#endif
+        if (YTPDiagOn) YTPLogFeedEntry(desc, hidden);
         return hidden;
     }];
 }
@@ -1110,9 +1092,9 @@ static BOOL YTPlusIsAdReel(id model) {
 // layoutSubviews and hide buttons by accessibilityLabel.
 //
 // ⚠️ BEST-EFFORT / NEEDS ON-DEVICE VERIFICATION: the label substrings below are guesses and
-// are locale-dependent. Build with YTP_DIAG=1, open a Short, then shake the device — the
-// diagnostics (every button's class/label/identifier) are copied to your clipboard. Adjust
-// the substrings to match (ideally use a locale-independent accessibilityIdentifier if shown).
+// are locale-dependent. Turn on the diagnostic log, open a Short, then shake the device to share
+// the log (it has every button's class/label/identifier). Adjust the substrings to match
+// (ideally use a locale-independent accessibilityIdentifier if shown).
 
 static BOOL YTPLabelMatchesAny(NSString *label, NSArray<NSString *> *needles) {
     if (label.length == 0) return NO;
@@ -4944,14 +4926,13 @@ static void YTPlusEditPivotRenderer(YTIPivotBarRenderer *renderer) {
         [items insertObject:tab atIndex:library == NSNotFound ? items.count : library];
     }
 
-#if YTP_DIAG
+    if (!YTPDiagOn) return;
     NSMutableArray *tabs = [NSMutableArray array];
     for (YTIPivotBarSupportedRenderers *item in items) {
         NSString *labelled = [[item pivotBarItemRenderer] pivotIdentifier];
         [tabs addObject:labelled.length ? labelled : [NSString stringWithFormat:@"%@(icon)", [[item pivotBarIconOnlyItemRenderer] pivotIdentifier]]];
     }
-    YTPDIAG(@"tab bar: %@ removeShorts=%d startup=%ld", [tabs componentsJoinedByString:@", "], ytpBool(@"removeShorts"), (long)ytpInt(@"pivotIndex"));
-#endif
+    YTPDiagLog(@"tab bar: %@ removeShorts=%d startup=%ld", [tabs componentsJoinedByString:@", "], ytpBool(@"removeShorts"), (long)ytpInt(@"pivotIndex"));
 }
 
 %hook YTPivotBarView
@@ -5278,10 +5259,7 @@ static void manageSpeedmaster(UILongPressGestureRecognizer *gesture, YTMainAppVi
 // left-aligned. (Partial: only covers YT formatted labels, not all text in the app.)
 %hook YTFormattedStringLabel
 - (BOOL)forceRTLTextAlignment {
-#if YTP_DIAG
-    static BOOL logged = NO;
-    if (!logged) { logged = YES; YTPDIAG(@"disableRTL: forceRTLTextAlignment fired (disableRTL=%d, orig=%d)", ytpBool(@"disableRTL"), %orig); }
-#endif
+    YTPDIAG(@"disableRTL: forceRTLTextAlignment fired (disableRTL=%d, orig=%d)", ytpBool(@"disableRTL"), %orig);
     return ytpBool(@"disableRTL") ? NO : %orig;
 }
 %end
@@ -5311,40 +5289,30 @@ static NSURL *fixedCoverURL(NSURL *originalURL) {
 
 // ─── Constructor ──────────────────────────────────────────────────────────────
 
-#if YTP_DIAG
-// Shake-to-export: shares all collected diagnostics as a file. In a %group (not
-// ungrouped) so it is registered ONLY via the explicit %init(Diag) below — an ungrouped hook
-// would be auto-registered in the main %init, leaving a dangling reference when DIAG=0 strips
-// this block. Also placed near the end so it is never the first %hook (Logos preamble).
-%group Diag
+// Shake to share the diagnostic log
 %hook UIWindow
 - (void)motionEnded:(UIEventSubtype)motion withEvent:(UIEvent *)event {
     %orig;
-    if (motion != UIEventSubtypeMotionShake) return;
+    if (!YTPDiagOn || motion != UIEventSubtypeMotionShake) return;
     UIViewController *top = self.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
     if (!top || [top isKindOfClass:[UIActivityViewController class]]) return;
 
-    // What is on screen right now. Numbered, because the dump skips anything already logged under a tag.
+    // What is on screen right now. Numbered, because lines already in the log are skipped.
     static int shakes = 0;
     YTPDiagLog(@"===== ON SCREEN, SHAKE %d =====", ++shakes);
     YTPDiagDumpTree(self, [NSString stringWithFormat:@"screen%d", shakes]);
 
     // A file, because chat apps split or cut text this long
-    NSString *text = YTPDiagText();
-    [UIPasteboard generalPasteboard].string = text;
-    NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"YTPlusDiag.txt"]];
-    if (![text writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) return;
-    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:YTPDiagPath()]] applicationActivities:nil];
     share.popoverPresentationController.sourceView = self;
     share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds), 1, 1);
     [top presentViewController:share animated:YES completion:nil];
 }
 %end
-%end
-#endif
 
 %ctor {
+    YTPDiagSetEnabled(ytpBool(@"diagnosticLog"));
     // Conflict guard: shorts-only mode can't coexist with removing/replacing shorts tab
     if (ytpBool(@"shortsOnlyMode") && (ytpBool(@"removeShorts") || ytpBool(@"reExplore"))) {
         ytpSetBool(NO, @"removeShorts");
@@ -5358,11 +5326,4 @@ static NSURL *fixedCoverURL(NSURL *originalURL) {
         });
     }
     %init;
-#if YTP_DIAG
-    %init(Diag);
-    // Run the binding self-check a few seconds after launch (once all classes are realized).
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        YTPDiagRunHookSelfCheck();
-    });
-#endif
 }

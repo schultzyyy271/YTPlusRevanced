@@ -153,25 +153,20 @@ Use [Sideloadly](https://sideloadly.io) to inject the dylibs and bundles into a 
 
 ---
 
-## Diagnostic build (verifying runtime-dependent features)
+## Diagnostic log (verifying runtime-dependent features)
 
 Some fixes (Shorts button hiding, RYD Shorts dislikes, the comments/volume hooks) depend on
-runtime behavior that can't be confirmed from the binary alone. Instead of rebuild-and-guess
-cycles, build **once** with diagnostics on:
+runtime behavior that can't be confirmed from the binary alone. To record what happens on the device:
 
-```bash
-THEOS_PACKAGE_SCHEME=rootless make clean package DEBUG=0 FINALPACKAGE=1 DIAG=1
-```
+1. Turn on **YouTube settings → YouTube Plus Revanced → Diagnostic log**, then close and reopen YouTube.
+2. Open a normal video, open its **comments**, open a **Short**, and open **YouTube Settings**.
+3. **Shake the device while the problem is on screen.** The share sheet opens with
+   `YTPlusDiag.log`; send that file to the dev.
 
-Then, in a single session:
+The log can contain text from the screen, such as video titles. It stays on the device unless you
+share it, and turning the switch off deletes it. It includes:
 
-1. Open a normal video, open its **comments**, open a **Short**, and open **YouTube Settings**.
-2. **Shake the device while the problem is on screen.** The share sheet opens with
-   `YTPlusDiag.txt`; send that file to the dev. The text is also copied to the clipboard.
-
-The diagnostics include:
-
-* **Hook binding self-check** (runs ~4s after launch): iterates every app hook in the project
+* **Hook binding self-check** (~4s after launch or after turning the log on): iterates every app hook in the project
   (`YTPDiagHooks.h`, auto-generated) and verifies each `(class, selector)` still resolves to a
   method in the installed YouTube binary. Prints `UNBOUND`/`MISSING CLASS` for any dead hook and
   a `bound / unbound / missing-class` summary. ⚠️ Intentional version-fallback hooks (old
@@ -187,9 +182,8 @@ The diagnostics include:
 * **Shorts action-bar dump**: every button's class / `accessibilityLabel` / `accessibilityIdentifier`,
   so the Shorts-hide match strings can be set to the real values.
 
-All output is also written to `<app sandbox>/Documents/YTPlusDiag.log` and `NSLog`'d with `[YTPDIAG]`.
-
-`DIAG=1` is opt-in; normal builds compile the diagnostics out entirely (zero overhead).
+Lines are written to `<app sandbox>/Documents/YTPlusDiag.log` and `NSLog`'d with `[YTPDIAG]`. Repeated
+lines are skipped, and a log over 1 MB is started again at the next launch.
 
 To regenerate `YTPDiagHooks.h` after adding/removing hooks, re-run the awk extractor over the
 project sources (the same one used to audit hooks) and rebuild the `kYTPHookPairs` array.
